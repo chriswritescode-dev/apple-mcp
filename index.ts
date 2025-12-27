@@ -5,7 +5,6 @@ import {
 	CallToolRequestSchema,
 	ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
-import { runAppleScript } from "run-applescript";
 import tools from "./tools";
 
 
@@ -516,143 +515,11 @@ function initServer() {
 
 						switch (args.operation) {
 							case "unread": {
-								// If an account is specified, we'll try to search specifically in that account
-								let emails;
-								if (args.account) {
-									console.error(
-										`Getting unread emails for account: ${args.account}`,
-									);
-									// Use AppleScript to get unread emails from specific account
-									const script = `
-tell application "Mail"
-    set resultList to {}
-    try
-        set targetAccount to first account whose name is "${args.account.replace(/"/g, '\\"')}"
-
-        -- Get mailboxes for this account
-        set acctMailboxes to every mailbox of targetAccount
-
-        -- If mailbox is specified, only search in that mailbox
-        set mailboxesToSearch to acctMailboxes
-        ${
-					args.mailbox
-						? `
-        set mailboxesToSearch to {}
-        repeat with mb in acctMailboxes
-            if name of mb is "${args.mailbox.replace(/"/g, '\\"')}" then
-                set mailboxesToSearch to {mb}
-                exit repeat
-            end if
-        end repeat
-        `
-						: ""
-				}
-
-        -- Search specified mailboxes
-        repeat with mb in mailboxesToSearch
-            try
-                set unreadMessages to (messages of mb whose read status is false)
-                if (count of unreadMessages) > 0 then
-                    set msgLimit to ${args.limit || 10}
-                    if (count of unreadMessages) < msgLimit then
-                        set msgLimit to (count of unreadMessages)
-                    end if
-
-                    repeat with i from 1 to msgLimit
-                        try
-                            set currentMsg to item i of unreadMessages
-                            set msgData to {subject:(subject of currentMsg), sender:(sender of currentMsg), ¬
-                                        date:(date sent of currentMsg) as string, mailbox:(name of mb)}
-
-                            -- Try to get content if possible
-                            try
-                                set msgContent to content of currentMsg
-                                if length of msgContent > 500 then
-                                    set msgContent to (text 1 thru 500 of msgContent) & "..."
-                                end if
-                                set msgData to msgData & {content:msgContent}
-                            on error
-                                set msgData to msgData & {content:"[Content not available]"}
-                            end try
-
-                            set end of resultList to msgData
-                        on error
-                            -- Skip problematic messages
-                        end try
-                    end repeat
-
-                    if (count of resultList) ≥ ${args.limit || 10} then exit repeat
-                end if
-            on error
-                -- Skip problematic mailboxes
-            end try
-        end repeat
-    on error errMsg
-        return "Error: " & errMsg
-    end try
-
-    return resultList
-end tell`;
-
-									try {
-										const asResult = await runAppleScript(script);
-										if (asResult && asResult.startsWith("Error:")) {
-											throw new Error(asResult);
-										}
-
-										// Parse the results - similar to general getUnreadMails
-										const emailData = [];
-										const matches = asResult.match(/\{([^}]+)\}/g);
-										if (matches && matches.length > 0) {
-											for (const match of matches) {
-												try {
-													const props = match
-														.substring(1, match.length - 1)
-														.split(",");
-													const email: any = {};
-
-													props.forEach((prop) => {
-														const parts = prop.split(":");
-														if (parts.length >= 2) {
-															const key = parts[0].trim();
-															const value = parts.slice(1).join(":").trim();
-															email[key] = value;
-														}
-													});
-
-													if (email.subject || email.sender) {
-														emailData.push({
-															subject: email.subject || "No subject",
-															sender: email.sender || "Unknown sender",
-															dateSent: email.date || new Date().toString(),
-															content:
-																email.content || "[Content not available]",
-															isRead: false,
-															mailbox: `${args.account} - ${email.mailbox || "Unknown"}`,
-														});
-													}
-												} catch (parseError) {
-													console.error(
-														"Error parsing email match:",
-														parseError,
-													);
-												}
-											}
-										}
-
-										emails = emailData;
-									} catch (error) {
-										console.error(
-											"Error getting account-specific emails:",
-											error,
-										);
-										// Fallback to general method if specific account fails
-										emails = await mailModule.getUnreadMails(args.limit);
-									}
-								} else {
-									// No account specified, use the general method
-									emails = await mailModule.getUnreadMails(args.limit);
-								}
+								const emails = await mailModule.getUnreadMails({
+									account: args.account,
+									mailbox: args.mailbox,
+									limit: args.limit,
+								});
 
 								return {
 									content: [
@@ -660,14 +527,14 @@ end tell`;
 											type: "text",
 											text:
 												emails.length > 0
-													? `Found ${emails.length} unread email(s)${args.account ? ` in account "${args.account}"` : ""}${args.mailbox ? ` and mailbox "${args.mailbox}"` : ""}:\n\n` +
+													? `Found ${emails.length} unread email(s)${args.account ? ` in account "${args.account}"` : ""}${args.mailbox ? ` in mailbox "${args.mailbox}"` : ""}:\n\n` +
 														emails
 															.map(
-																(email: any) =>
-																	`[${email.dateSent}] From: ${email.sender}\nMailbox: ${email.mailbox}\nSubject: ${email.subject}\n${email.content.substring(0, 500)}${email.content.length > 500 ? "..." : ""}`,
+																(email) =>
+																	`ID: ${email.id}\n[${email.dateSent}] From: ${email.sender}\nAccount: ${email.accountName}\nMailbox: ${email.mailbox}\nSubject: ${email.subject}\n${email.content}`,
 															)
-															.join("\n\n")
-													: `No unread emails found${args.account ? ` in account "${args.account}"` : ""}${args.mailbox ? ` and mailbox "${args.mailbox}"` : ""}`,
+															.join("\n\n---\n\n")
+													: `No unread emails found${args.account ? ` in account "${args.account}"` : ""}${args.mailbox ? ` in mailbox "${args.mailbox}"` : ""}`,
 										},
 									],
 									isError: false,
@@ -680,24 +547,26 @@ end tell`;
 										"Search term is required for search operation",
 									);
 								}
-								const emails = await mailModule.searchMails(
-									args.searchTerm,
-									args.limit,
-								);
+								const emails = await mailModule.searchMails(args.searchTerm, {
+									account: args.account,
+									mailbox: args.mailbox,
+									limit: args.limit,
+								});
+
 								return {
 									content: [
 										{
 											type: "text",
 											text:
 												emails.length > 0
-													? `Found ${emails.length} email(s) for "${args.searchTerm}"${args.account ? ` in account "${args.account}"` : ""}${args.mailbox ? ` and mailbox "${args.mailbox}"` : ""}:\n\n` +
+													? `Found ${emails.length} email(s) matching "${args.searchTerm}"${args.account ? ` in account "${args.account}"` : ""}${args.mailbox ? ` in mailbox "${args.mailbox}"` : ""}:\n\n` +
 														emails
 															.map(
-																(email: any) =>
-																	`[${email.dateSent}] From: ${email.sender}\nMailbox: ${email.mailbox}\nSubject: ${email.subject}\n${email.content.substring(0, 200)}${email.content.length > 200 ? "..." : ""}`,
+																(email) =>
+																	`ID: ${email.id}\n[${email.dateSent}] From: ${email.sender}\nAccount: ${email.accountName}\nMailbox: ${email.mailbox}\nSubject: ${email.subject}\n${email.content}`,
 															)
-															.join("\n\n")
-													: `No emails found for "${args.searchTerm}"${args.account ? ` in account "${args.account}"` : ""}${args.mailbox ? ` and mailbox "${args.mailbox}"` : ""}`,
+															.join("\n\n---\n\n")
+													: `No emails found matching "${args.searchTerm}"${args.account ? ` in account "${args.account}"` : ""}${args.mailbox ? ` in mailbox "${args.mailbox}"` : ""}`,
 										},
 									],
 									isError: false,
@@ -710,16 +579,18 @@ end tell`;
 										"Recipient (to), subject, and body are required for send operation",
 									);
 								}
-								const result = await mailModule.sendMail(
-									args.to,
-									args.subject,
-									args.body,
-									args.cc,
-									args.bcc,
-								);
+								const result = await mailModule.sendMail({
+									to: args.to,
+									subject: args.subject,
+									body: args.body,
+									cc: args.cc,
+									bcc: args.bcc,
+									fromAccount: args.account,
+								});
+
 								return {
-									content: [{ type: "text", text: result }],
-									isError: false,
+									content: [{ type: "text", text: result.message }],
+									isError: !result.success,
 								};
 							}
 
@@ -728,13 +599,20 @@ end tell`;
 									const mailboxes = await mailModule.getMailboxesForAccount(
 										args.account,
 									);
+
 									return {
 										content: [
 											{
 												type: "text",
 												text:
 													mailboxes.length > 0
-														? `Found ${mailboxes.length} mailboxes for account "${args.account}":\n\n${mailboxes.join("\n")}`
+														? `Found ${mailboxes.length} mailboxes for account "${args.account}":\n\n` +
+															mailboxes
+																.map(
+																	(mb) =>
+																		`${mb.name} (${mb.unreadCount} unread, ${mb.messageCount} total)`,
+																)
+																.join("\n")
 														: `No mailboxes found for account "${args.account}". Make sure the account name is correct.`,
 											},
 										],
@@ -742,13 +620,20 @@ end tell`;
 									};
 								} else {
 									const mailboxes = await mailModule.getMailboxes();
+
 									return {
 										content: [
 											{
 												type: "text",
 												text:
 													mailboxes.length > 0
-														? `Found ${mailboxes.length} mailboxes:\n\n${mailboxes.join("\n")}`
+														? `Found ${mailboxes.length} mailboxes across all accounts:\n\n` +
+															mailboxes
+																.map(
+																	(mb) =>
+																		`[${mb.accountName}] ${mb.name} (${mb.unreadCount} unread, ${mb.messageCount} total)`,
+																)
+																.join("\n")
 														: "No mailboxes found. Make sure Mail app is running and properly configured.",
 											},
 										],
@@ -759,13 +644,20 @@ end tell`;
 
 							case "accounts": {
 								const accounts = await mailModule.getAccounts();
+
 								return {
 									content: [
 										{
 											type: "text",
 											text:
 												accounts.length > 0
-													? `Found ${accounts.length} email accounts:\n\n${accounts.join("\n")}`
+													? `Found ${accounts.length} email account(s):\n\n` +
+														accounts
+															.map(
+																(acct) =>
+																	`${acct.name} (${acct.type})${acct.email ? ` - ${acct.email}` : ""}${!acct.enabled ? " [disabled]" : ""}`,
+															)
+															.join("\n")
 													: "No email accounts found. Make sure Mail app is configured with at least one account.",
 										},
 									],
@@ -774,34 +666,90 @@ end tell`;
 							}
 
 							case "latest": {
-								let account = args.account;
-								if (!account) {
-									const accounts = await mailModule.getAccounts();
-									if (accounts.length === 0) {
-										throw new Error(
-											"No email accounts found. Make sure Mail app is configured with at least one account.",
-										);
-									}
-									account = accounts[0]; // Use the first account if not provided
-								}
-								const emails = await mailModule.getLatestMails(
-									account,
-									args.limit,
-								);
+								const emails = await mailModule.getLatestMails({
+									account: args.account,
+									mailbox: args.mailbox,
+									limit: args.limit,
+								});
+
 								return {
 									content: [
 										{
 											type: "text",
 											text:
 												emails.length > 0
-													? `Found ${emails.length} latest email(s) in account "${account}":\n\n` +
+													? `Found ${emails.length} latest email(s)${args.account ? ` in account "${args.account}"` : ""}${args.mailbox ? ` in mailbox "${args.mailbox}"` : ""}:\n\n` +
 														emails
 															.map(
-																(email: any) =>
-																	`[${email.dateSent}] From: ${email.sender}\nMailbox: ${email.mailbox}\nSubject: ${email.subject}\n${email.content.substring(0, 500)}${email.content.length > 500 ? "..." : ""}`,
+																(email) =>
+																	`ID: ${email.id}\n[${email.dateSent}] From: ${email.sender}\nAccount: ${email.accountName}\nMailbox: ${email.mailbox}\nSubject: ${email.subject}\nRead: ${email.isRead ? "Yes" : "No"}\n${email.content}`,
 															)
-															.join("\n\n")
-													: `No latest emails found in account "${account}"`,
+															.join("\n\n---\n\n")
+													: `No emails found${args.account ? ` in account "${args.account}"` : ""}${args.mailbox ? ` in mailbox "${args.mailbox}"` : ""}`,
+										},
+									],
+									isError: false,
+								};
+							}
+
+							case "read": {
+								if (!args.messageId) {
+									throw new Error("messageId is required for read operation");
+								}
+								const message = await mailModule.getMessage({
+									messageId: args.messageId,
+									offset: args.offset,
+									limit: args.limit,
+								});
+
+								if (!message) {
+									return {
+										content: [{ type: "text", text: `Message with ID ${args.messageId} not found` }],
+										isError: true,
+									};
+								}
+
+								const header = `From: ${message.sender}\nTo: ${message.recipients.join(", ") || "(recipients not available)"}\nDate: ${message.dateSent}\nSubject: ${message.subject}\nAccount: ${message.accountName}\nMailbox: ${message.mailbox}\nRead: ${message.isRead ? "Yes" : "No"}\n\nContent (${message.offset + 1}-${message.offset + message.content.length} of ${message.contentLength} chars)${message.hasMore ? " [more available]" : ""}:\n\n`;
+
+								return {
+									content: [
+										{
+											type: "text",
+											text: header + message.content,
+										},
+									],
+									isError: false,
+								};
+							}
+
+							case "grep": {
+								if (!args.messageId) {
+									throw new Error("messageId is required for grep operation");
+								}
+								if (!args.pattern) {
+									throw new Error("pattern is required for grep operation");
+								}
+								const result = await mailModule.searchMessageContent({
+									messageId: args.messageId,
+									pattern: args.pattern,
+									contextLines: args.contextLines,
+								});
+
+								if (result.matches.length === 0) {
+									return {
+										content: [{ type: "text", text: `No matches found for pattern "${args.pattern}" in message ${args.messageId}` }],
+										isError: false,
+									};
+								}
+
+								return {
+									content: [
+										{
+											type: "text",
+											text: `Found ${result.matches.length} match(es) for "${args.pattern}":\n\n` +
+												result.matches
+													.map((m) => `Line ${m.line}:\n${m.context}`)
+													.join("\n\n---\n\n"),
 										},
 									],
 									isError: false,
@@ -1425,16 +1373,20 @@ function isMessagesArgs(args: unknown): args is {
 }
 
 function isMailArgs(args: unknown): args is {
-	operation: "unread" | "search" | "send" | "mailboxes" | "accounts" | "latest";
+	operation: "unread" | "search" | "send" | "mailboxes" | "accounts" | "latest" | "read" | "grep";
 	account?: string;
 	mailbox?: string;
 	limit?: number;
+	offset?: number;
 	searchTerm?: string;
 	to?: string;
 	subject?: string;
 	body?: string;
 	cc?: string;
 	bcc?: string;
+	messageId?: string;
+	pattern?: string;
+	contextLines?: number;
 } {
 	if (typeof args !== "object" || args === null) return false;
 
@@ -1443,24 +1395,27 @@ function isMailArgs(args: unknown): args is {
 		account,
 		mailbox,
 		limit,
+		offset,
 		searchTerm,
 		to,
 		subject,
 		body,
 		cc,
 		bcc,
+		messageId,
+		pattern,
+		contextLines,
 	} = args as any;
 
 	if (
 		!operation ||
-		!["unread", "search", "send", "mailboxes", "accounts", "latest"].includes(
+		!["unread", "search", "send", "mailboxes", "accounts", "latest", "read", "grep"].includes(
 			operation,
 		)
 	) {
 		return false;
 	}
 
-	// Validate required fields based on operation
 	switch (operation) {
 		case "search":
 			if (!searchTerm || typeof searchTerm !== "string") return false;
@@ -1476,20 +1431,29 @@ function isMailArgs(args: unknown): args is {
 			)
 				return false;
 			break;
+		case "read":
+			if (!messageId || typeof messageId !== "string") return false;
+			break;
+		case "grep":
+			if (!messageId || typeof messageId !== "string") return false;
+			if (!pattern || typeof pattern !== "string") return false;
+			break;
 		case "unread":
 		case "mailboxes":
 		case "accounts":
 		case "latest":
-			// No additional required fields
 			break;
 	}
 
-	// Validate field types if present
 	if (account && typeof account !== "string") return false;
 	if (mailbox && typeof mailbox !== "string") return false;
 	if (limit && typeof limit !== "number") return false;
+	if (offset && typeof offset !== "number") return false;
 	if (cc && typeof cc !== "string") return false;
 	if (bcc && typeof bcc !== "string") return false;
+	if (messageId && typeof messageId !== "string") return false;
+	if (pattern && typeof pattern !== "string") return false;
+	if (contextLines && typeof contextLines !== "number") return false;
 
 	return true;
 }

@@ -80,30 +80,46 @@ const CONTACTS_TOOL: Tool = {
   
   const MAIL_TOOL: Tool = {
     name: "mail",
-    description: "Interact with Apple Mail app - read unread emails, search emails, and send emails",
+    description: "Interact with Apple Mail - read emails, search across accounts/mailboxes, read full message content, and send emails",
     inputSchema: {
       type: "object",
       properties: {
         operation: {
           type: "string",
-          description: "Operation to perform: 'unread', 'search', 'send', 'mailboxes', 'accounts', or 'latest'",
-          enum: ["unread", "search", "send", "mailboxes", "accounts", "latest"]
+          description: "Operation to perform: 'unread' (list unread), 'search' (find by term), 'latest' (recent emails), 'read' (get full message by ID), 'grep' (search within message), 'accounts', 'mailboxes', 'send'",
+          enum: ["unread", "search", "send", "mailboxes", "accounts", "latest", "read", "grep"]
         },
         account: {
           type: "string",
-          description: "Email account to use (optional - if not provided, searches across all accounts)"
+          description: "Email account name to use (e.g., 'iCloud', 'Gmail'). If not specified, searches all accounts. For send operation, specifies which account to send from."
         },
         mailbox: {
           type: "string",
-          description: "Mailbox to use (optional - if not provided, uses inbox or searches across all mailboxes)"
+          description: "Mailbox name to use (e.g., 'INBOX', 'Sent', 'Archive'). If not specified, searches all mailboxes."
         },
         limit: {
           type: "number",
-          description: "Number of emails to retrieve (optional, for unread, search, and latest operations)"
+          description: "Maximum number of emails to retrieve (default: 20, max: 50). For 'read' operation, max characters to return per chunk (default: 30000)."
+        },
+        offset: {
+          type: "number",
+          description: "Character offset for 'read' operation to paginate through large messages (default: 0)"
         },
         searchTerm: {
           type: "string",
-          description: "Text to search for in emails (required for search operation)"
+          description: "Text to search for in email subjects (required for search operation)"
+        },
+        messageId: {
+          type: "string",
+          description: "Email message ID (required for 'read' and 'grep' operations). Get the ID from unread/search/latest results."
+        },
+        pattern: {
+          type: "string",
+          description: "Regex pattern to search for within message content (required for 'grep' operation)"
+        },
+        contextLines: {
+          type: "number",
+          description: "Number of context lines to show around matches in grep (default: 2)"
         },
         to: {
           type: "string",
@@ -119,11 +135,11 @@ const CONTACTS_TOOL: Tool = {
         },
         cc: {
           type: "string",
-          description: "CC email address (optional for send operation)"
+          description: "CC recipient email address (optional for send operation)"
         },
         bcc: {
           type: "string",
-          description: "BCC email address (optional for send operation)"
+          description: "BCC recipient email address (optional for send operation)"
         }
       },
       required: ["operation"]
