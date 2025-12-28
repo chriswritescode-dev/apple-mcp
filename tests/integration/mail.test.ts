@@ -307,16 +307,6 @@ describe("Mail Integration Tests", () => {
   });
 
   describe("Error Handling", () => {
-    it("should handle invalid email address gracefully", async () => {
-      const result = await mailModule.sendMail({
-        to: "invalid-email-address",
-        subject: "Test Subject",
-        body: "Test Body"
-      });
-      
-      console.log(`Invalid email result: ${result.message}`);
-    }, 10000);
-
     it("should handle empty search term gracefully", async () => {
       const searchResults = await mailModule.searchMails("", { limit: 5 });
       

@@ -2,8 +2,23 @@ import {runAppleScript} from 'run-applescript';
 import { promisify } from 'node:util';
 import { exec } from 'node:child_process';
 import { access } from 'node:fs/promises';
+import {
+    escapeAppleScriptString,
+    type OperationResult,
+} from "./helpers.js";
 
 const execAsync = promisify(exec);
+
+// Module-level storage for scheduled messages
+const scheduledMessages = new Map<
+    ReturnType<typeof setTimeout>,
+    {
+        phoneNumber: string;
+        message: string;
+        scheduledTime: Date;
+        timeoutId: ReturnType<typeof setTimeout>;
+    }
+>();
 
 // Configuration
 const CONFIG = {
@@ -69,15 +84,26 @@ function normalizePhoneNumber(phone: string): string[] {
     return Array.from(formats);
 }
 
-async function sendMessage(phoneNumber: string, message: string) {
-    const escapedMessage = message.replace(/"/g, '\\"');
-    const result = await runAppleScript(`
+async function sendMessage(phoneNumber: string, message: string): Promise<OperationResult<string>> {
+    try {
+        const escapedMessage = escapeAppleScriptString(message);
+        const escapedPhoneNumber = escapeAppleScriptString(phoneNumber);
+        const result = await runAppleScript(`
 tell application "Messages"
     set targetService to 1st service whose service type = iMessage
-    set targetBuddy to buddy "${phoneNumber}"
+    set targetBuddy to buddy "${escapedPhoneNumber}"
     send "${escapedMessage}" to targetBuddy
 end tell`);
-    return result;
+        return {
+            success: true,
+            data: result as string,
+        };
+    } catch (error) {
+        return {
+            success: false,
+            message: `Failed to send message: ${error instanceof Error ? error.message : String(error)}`,
+        };
+    }
 }
 
 interface Message {
@@ -255,7 +281,7 @@ async function getAttachmentPaths(messageId: number): Promise<string[]> {
     }
 }
 
-async function readMessages(phoneNumber: string, limit = 10): Promise<Message[]> {
+async function readMessages(phoneNumber: string, limit = 10): Promise<OperationResult<Message[]>> {
     try {
         // Enforce maximum limit for performance
         const maxLimit = Math.min(limit, CONFIG.MAX_MESSAGES);
@@ -263,7 +289,10 @@ async function readMessages(phoneNumber: string, limit = 10): Promise<Message[]>
         // Check access and get instructions if needed
         const accessResult = await requestMessagesAccess();
         if (!accessResult.hasAccess) {
-            throw new Error(accessResult.message);
+            return {
+                success: false,
+                message: accessResult.message,
+            };
         }
 
         // Get all possible formats of the phone number
@@ -310,7 +339,10 @@ async function readMessages(phoneNumber: string, limit = 10): Promise<Message[]>
         
         if (!stdout.trim()) {
             console.error("No messages found in database for the given phone number");
-            return [];
+            return {
+                success: true,
+                data: [],
+            };
         }
 
         const messages = JSON.parse(stdout) as (Message & {
@@ -377,18 +409,24 @@ async function readMessages(phoneNumber: string, limit = 10): Promise<Message[]>
                 })
         );
 
-        return processedMessages;
+        return {
+            success: true,
+            data: processedMessages,
+        };
     } catch (error) {
         console.error('Error reading messages:', error);
         if (error instanceof Error) {
             console.error('Error details:', error.message);
             console.error('Stack trace:', error.stack);
         }
-        return [];
+        return {
+            success: false,
+            message: `Error reading messages: ${error instanceof Error ? error.message : String(error)}`,
+        };
     }
 }
 
-async function getUnreadMessages(limit = 10): Promise<Message[]> {
+async function getUnreadMessages(limit = 10): Promise<OperationResult<Message[]>> {
     try {
         // Enforce maximum limit for performance
         const maxLimit = Math.min(limit, CONFIG.MAX_MESSAGES);
@@ -396,7 +434,10 @@ async function getUnreadMessages(limit = 10): Promise<Message[]> {
         // Check access and get instructions if needed
         const accessResult = await requestMessagesAccess();
         if (!accessResult.hasAccess) {
-            throw new Error(accessResult.message);
+            return {
+                success: false,
+                message: accessResult.message,
+            };
         }
 
         const query = `
@@ -436,7 +477,10 @@ async function getUnreadMessages(limit = 10): Promise<Message[]> {
         
         if (!stdout.trim()) {
             console.error("No unread messages found");
-            return [];
+            return {
+                success: true,
+                data: [],
+            };
         }
 
         const messages = JSON.parse(stdout) as (Message & {
@@ -503,99 +547,72 @@ async function getUnreadMessages(limit = 10): Promise<Message[]> {
                 })
         );
 
-        return processedMessages;
+        return {
+            success: true,
+            data: processedMessages,
+        };
     } catch (error) {
         console.error('Error reading unread messages:', error);
         if (error instanceof Error) {
             console.error('Error details:', error.message);
             console.error('Stack trace:', error.stack);
         }
-        return [];
+        return {
+            success: false,
+            message: `Error reading unread messages: ${error instanceof Error ? error.message : String(error)}`,
+        };
     }
 }
 
-async function scheduleMessage(phoneNumber: string, message: string, scheduledTime: Date) {
-    // Store the scheduled message details
-    const scheduledMessages = new Map();
-    
-    // Calculate delay in milliseconds
-    const delay = scheduledTime.getTime() - Date.now();
-    
-    if (delay < 0) {
-        throw new Error('Cannot schedule message in the past');
-    }
-    
-    // Schedule the message
-    const timeoutId = setTimeout(async () => {
-        try {
-            await sendMessage(phoneNumber, message);
-            scheduledMessages.delete(timeoutId);
-        } catch (error) {
-            console.error('Failed to send scheduled message:', error);
-        }
-    }, delay);
-    
-    // Store the scheduled message details for reference
-    scheduledMessages.set(timeoutId, {
-        phoneNumber,
-        message,
-        scheduledTime,
-        timeoutId
-    });
-    
-    return {
-        id: timeoutId,
-        scheduledTime,
-        message,
-        phoneNumber
-    };
-}
-
-/**
- * AppleScript fallback for reading messages (simplified, limited functionality)
- */
-async function readMessagesAppleScript(phoneNumber: string, limit: number): Promise<Message[]> {
+async function scheduleMessage(phoneNumber: string, message: string, scheduledTime: Date): Promise<OperationResult<{
+    id: ReturnType<typeof setTimeout>;
+    scheduledTime: Date;
+    message: string;
+    phoneNumber: string;
+}>> {
     try {
-        const script = `
-tell application "Messages"
-    return "SUCCESS:messages_not_accessible_via_applescript"
-end tell`;
-
-        const result = await runAppleScript(script) as string;
+        // Calculate delay in milliseconds
+        const delay = scheduledTime.getTime() - Date.now();
         
-        if (result && result.includes('SUCCESS')) {
-            // Return empty array with a note that AppleScript doesn't provide full message access
-            return [];
+        if (delay < 0) {
+            return {
+                success: false,
+                message: 'Cannot schedule message in the past',
+            };
         }
         
-        return [];
-    } catch (error) {
-        console.error(`AppleScript fallback failed: ${error instanceof Error ? error.message : String(error)}`);
-        return [];
-    }
-}
-
-/**
- * AppleScript fallback for getting unread messages (simplified, limited functionality)
- */
-async function getUnreadMessagesAppleScript(limit: number): Promise<Message[]> {
-    try {
-        const script = `
-tell application "Messages"
-    return "SUCCESS:unread_messages_not_accessible_via_applescript"
-end tell`;
-
-        const result = await runAppleScript(script) as string;
+        // Schedule the message
+        const timeoutId = setTimeout(async () => {
+            try {
+                await sendMessage(phoneNumber, message);
+                scheduledMessages.delete(timeoutId);
+            } catch (error) {
+                console.error('Failed to send scheduled message:', error);
+            }
+        }, delay);
         
-        if (result && result.includes('SUCCESS')) {
-            // Return empty array with a note that AppleScript doesn't provide full message access
-            return [];
-        }
+        // Store the scheduled message details for reference
+        scheduledMessages.set(timeoutId, {
+            phoneNumber,
+            message,
+            scheduledTime,
+            timeoutId
+        });
         
-        return [];
+        return {
+            success: true,
+            data: {
+                id: timeoutId,
+                scheduledTime,
+                message,
+                phoneNumber
+            },
+        };
     } catch (error) {
-        console.error(`AppleScript fallback failed: ${error instanceof Error ? error.message : String(error)}`);
-        return [];
+        return {
+            success: false,
+            message: `Failed to schedule message: ${error instanceof Error ? error.message : String(error)}`,
+        };
     }
 }
 

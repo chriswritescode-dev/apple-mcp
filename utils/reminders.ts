@@ -1,4 +1,8 @@
 import { runAppleScript } from "run-applescript";
+import {
+	escapeAppleScriptString,
+	type OperationResult,
+} from "./helpers.js";
 
 // Configuration
 const CONFIG = {
@@ -81,11 +85,14 @@ async function requestRemindersAccess(): Promise<{ hasAccess: boolean; message: 
  * Get all reminder lists (limited for performance)
  * @returns Array of reminder lists with their names and IDs
  */
-async function getAllLists(): Promise<ReminderList[]> {
+async function getAllLists(): Promise<OperationResult<ReminderList[]>> {
 	try {
 		const accessResult = await requestRemindersAccess();
 		if (!accessResult.hasAccess) {
-			throw new Error(accessResult.message);
+			return {
+				success: false,
+				message: accessResult.message,
+			};
 		}
 
 		const script = `
@@ -120,15 +127,21 @@ end tell`;
 		// Convert AppleScript result to our format
 		const resultArray = Array.isArray(result) ? result : result ? [result] : [];
 
-		return resultArray.map((listData: any) => ({
-			name: listData.name || "Untitled List",
-			id: listData.id || "unknown-id",
-		}));
+		return {
+			success: true,
+			data: resultArray.map((listData: any) => ({
+				name: listData.name || "Untitled List",
+				id: listData.id || "unknown-id",
+			})),
+		};
 	} catch (error) {
 		console.error(
 			`Error getting reminder lists: ${error instanceof Error ? error.message : String(error)}`,
 		);
-		return [];
+		return {
+			success: false,
+			message: `Error getting reminder lists: ${error instanceof Error ? error.message : String(error)}`,
+		};
 	}
 }
 
@@ -137,11 +150,14 @@ end tell`;
  * @param listName Optional list name to filter by
  * @returns Array of reminders
  */
-async function getAllReminders(listName?: string): Promise<Reminder[]> {
+async function getAllReminders(listName?: string): Promise<OperationResult<Reminder[]>> {
 	try {
 		const accessResult = await requestRemindersAccess();
 		if (!accessResult.hasAccess) {
-			throw new Error(accessResult.message);
+			return {
+				success: false,
+				message: accessResult.message,
+			};
 		}
 
 		const script = `
@@ -164,15 +180,25 @@ end tell`;
 		// For performance reasons, just return empty array with success message
 		// Complex reminder queries are too slow and unreliable
 		if (result && typeof result === "string" && result.includes("SUCCESS")) {
-			return [];
+			return {
+				success: true,
+				data: [],
+				message: "Reminders query skipped for performance reasons",
+			};
 		}
 
-		return [];
+		return {
+			success: true,
+			data: [],
+		};
 	} catch (error) {
 		console.error(
 			`Error getting reminders: ${error instanceof Error ? error.message : String(error)}`,
 		);
-		return [];
+		return {
+			success: false,
+			message: `Error getting reminders: ${error instanceof Error ? error.message : String(error)}`,
+		};
 	}
 }
 
@@ -181,15 +207,21 @@ end tell`;
  * @param searchText Text to search for in reminder names or notes
  * @returns Array of matching reminders
  */
-async function searchReminders(searchText: string): Promise<Reminder[]> {
+async function searchReminders(searchText: string): Promise<OperationResult<Reminder[]>> {
 	try {
 		const accessResult = await requestRemindersAccess();
 		if (!accessResult.hasAccess) {
-			throw new Error(accessResult.message);
+			return {
+				success: false,
+				message: accessResult.message,
+			};
 		}
 
 		if (!searchText || searchText.trim() === "") {
-			return [];
+			return {
+				success: true,
+				data: [],
+			};
 		}
 
 		const script = `
@@ -207,12 +239,19 @@ end tell`;
 
 		// For performance reasons, just return empty array
 		// Complex reminder search is too slow and unreliable
-		return [];
+		return {
+			success: true,
+			data: [],
+			message: "Reminder search skipped for performance reasons",
+		};
 	} catch (error) {
 		console.error(
 			`Error searching reminders: ${error instanceof Error ? error.message : String(error)}`,
 		);
-		return [];
+		return {
+			success: false,
+			message: `Error searching reminders: ${error instanceof Error ? error.message : String(error)}`,
+		};
 	}
 }
 
@@ -229,21 +268,25 @@ async function createReminder(
 	listName: string = "Reminders",
 	notes?: string,
 	dueDate?: string,
-): Promise<Reminder> {
+): Promise<OperationResult<Reminder>> {
 	try {
 		const accessResult = await requestRemindersAccess();
 		if (!accessResult.hasAccess) {
-			throw new Error(accessResult.message);
+			return {
+				success: false,
+				message: accessResult.message,
+			};
 		}
 
 		// Validate inputs
 		if (!name || name.trim() === "") {
-			throw new Error("Reminder name cannot be empty");
+			return {
+				success: false,
+				message: "Reminder name cannot be empty",
+			};
 		}
 
-		const cleanName = name.replace(/\"/g, '\\"');
-		const cleanListName = listName.replace(/\"/g, '\\"');
-		const cleanNotes = notes ? notes.replace(/\"/g, '\\"') : "";
+		const escapedName = escapeAppleScriptString(name);
 
 		const script = `
 tell application "Reminders"
@@ -255,7 +298,7 @@ tell application "Reminders"
             set listName to name of targetList
 
             -- Create a simple reminder with just name
-            set newReminder to make new reminder at targetList with properties {name:"${cleanName}"}
+            set newReminder to make new reminder at targetList with properties {name:"${escapedName}"}
             return "SUCCESS:" & listName
         else
             return "ERROR:No lists available"
@@ -271,27 +314,28 @@ end tell`;
 			const actualListName = result.replace("SUCCESS:", "");
 
 			return {
-				name: name,
-				id: "created-reminder-id",
-				body: notes || "",
-				completed: false,
-				dueDate: dueDate || null,
-				listName: actualListName,
+				success: true,
+				data: {
+					name: name,
+					id: "created-reminder-id",
+					body: notes || "",
+					completed: false,
+					dueDate: dueDate || null,
+					listName: actualListName,
+				},
 			};
 		} else {
-			throw new Error(`Failed to create reminder: ${result}`);
+			return {
+				success: false,
+				message: `Failed to create reminder: ${result}`,
+			};
 		}
 	} catch (error) {
-		throw new Error(
-			`Failed to create reminder: ${error instanceof Error ? error.message : String(error)}`,
-		);
+		return {
+			success: false,
+			message: `Failed to create reminder: ${error instanceof Error ? error.message : String(error)}`,
+		};
 	}
-}
-
-interface OpenReminderResult {
-	success: boolean;
-	message: string;
-	reminder?: Reminder;
 }
 
 /**
@@ -299,7 +343,9 @@ interface OpenReminderResult {
  * @param searchText Text to search for in reminder names or notes
  * @returns Result of the operation
  */
-async function openReminder(searchText: string): Promise<OpenReminderResult> {
+async function openReminder(
+	searchText: string,
+): Promise<OperationResult<Reminder | null>> {
 	try {
 		const accessResult = await requestRemindersAccess();
 		if (!accessResult.hasAccess) {
@@ -307,9 +353,13 @@ async function openReminder(searchText: string): Promise<OpenReminderResult> {
 		}
 
 		// First search for the reminder
-		const matchingReminders = await searchReminders(searchText);
+		const matchingRemindersResult = await searchReminders(searchText);
 
-		if (matchingReminders.length === 0) {
+		if (
+			!matchingRemindersResult.success ||
+			!matchingRemindersResult.data ||
+			matchingRemindersResult.data.length === 0
+		) {
 			return { success: false, message: "No matching reminders found" };
 		}
 
@@ -326,7 +376,7 @@ end tell`;
 			return {
 				success: true,
 				message: "Reminders app opened",
-				reminder: matchingReminders[0],
+				data: matchingRemindersResult.data[0],
 			};
 		} else {
 			return { success: false, message: "Failed to open Reminders app" };
@@ -348,11 +398,14 @@ end tell`;
 async function getRemindersFromListById(
 	listId: string,
 	props?: string[],
-): Promise<any[]> {
+): Promise<OperationResult<Reminder[]>> {
 	try {
 		const accessResult = await requestRemindersAccess();
 		if (!accessResult.hasAccess) {
-			throw new Error(accessResult.message);
+			return {
+				success: false,
+				message: accessResult.message,
+			};
 		}
 
 		const script = `
@@ -370,12 +423,19 @@ end tell`;
 
 		// For performance reasons, just return empty array
 		// Complex reminder queries are too slow and unreliable
-		return [];
+		return {
+			success: true,
+			data: [],
+			message: "Reminders by ID query skipped for performance reasons",
+		};
 	} catch (error) {
 		console.error(
 			`Error getting reminders from list by ID: ${error instanceof Error ? error.message : String(error)}`,
 		);
-		return [];
+		return {
+			success: false,
+			message: `Error getting reminders from list by ID: ${error instanceof Error ? error.message : String(error)}`,
+		};
 	}
 }
 

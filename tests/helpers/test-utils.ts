@@ -10,9 +10,6 @@ export interface TestDataManager {
 export function createTestDataManager(): TestDataManager {
   return {
     async setupTestData() {
-      console.log("Setting up test contacts...");
-      await setupTestContact();
-      
       console.log("Setting up test notes folder...");
       await setupTestNotesFolder();
       
@@ -32,38 +29,11 @@ export function createTestDataManager(): TestDataManager {
       
       console.log("Cleaning up test calendar events...");
       await cleanupTestCalendarEvents();
-      
-      // Note: We don't clean up contacts as they might be useful to keep
-      console.log("Leaving test contact for manual cleanup if needed");
     }
   };
 }
 
 // Setup functions
-async function setupTestContact(): Promise<void> {
-  try {
-    const script = `
-tell application "Contacts"
-    -- Check if test contact already exists
-    set existingContacts to (every person whose name is "${TEST_DATA.CONTACT.name}")
-    
-    if (count of existingContacts) is 0 then
-        -- Create new contact
-        set newPerson to make new person with properties {first name:"Test Contact", last name:"Claude"}
-        make new phone at end of phones of newPerson with properties {label:"iPhone", value:"${TEST_DATA.PHONE_NUMBER}"}
-        save
-        return "Created test contact"
-    else
-        return "Test contact already exists"
-    end if
-end tell`;
-    
-    await runAppleScript(script);
-  } catch (error) {
-    console.warn("Could not set up test contact:", error);
-  }
-}
-
 async function setupTestNotesFolder(): Promise<void> {
   try {
     const script = `

@@ -1,4 +1,8 @@
 import { runAppleScript } from 'run-applescript';
+import {
+    escapeAppleScriptString,
+    type OperationResult,
+} from "./helpers.js";
 
 // Define types for our calendar events
 interface CalendarEvent {
@@ -76,13 +80,16 @@ async function getEvents(
     limit = 10, 
     fromDate?: string, 
     toDate?: string
-): Promise<CalendarEvent[]> {
+): Promise<OperationResult<CalendarEvent[]>> {
     try {
         console.error("getEvents - Starting to fetch calendar events");
         
         const accessResult = await requestCalendarAccess();
         if (!accessResult.hasAccess) {
-            throw new Error(accessResult.message);
+            return {
+                success: false,
+                message: accessResult.message,
+            };
         }
         console.error("getEvents - Calendar access check passed");
 
@@ -134,10 +141,17 @@ end tell`;
             url: eventData.url || null
         }));
         
-        return events;
+        return {
+            success: true,
+            data: events,
+            message: "Calendar events query may be slow or incomplete",
+        };
     } catch (error) {
         console.error(`Error getting events: ${error instanceof Error ? error.message : String(error)}`);
-        return [];
+        return {
+            success: false,
+            message: `Error getting events: ${error instanceof Error ? error.message : String(error)}`,
+        };
     }
 }
 
@@ -153,11 +167,14 @@ async function searchEvents(
     limit = 10, 
     fromDate?: string, 
     toDate?: string
-): Promise<CalendarEvent[]> {
+): Promise<OperationResult<CalendarEvent[]>> {
     try {
         const accessResult = await requestCalendarAccess();
         if (!accessResult.hasAccess) {
-            throw new Error(accessResult.message);
+            return {
+                success: false,
+                message: accessResult.message,
+            };
         }
 
         console.error(`searchEvents - Processing calendars for search: "${searchText}"`);
@@ -194,10 +211,17 @@ end tell`;
             url: eventData.url || null
         }));
         
-        return events;
+        return {
+            success: true,
+            data: events,
+            message: "Calendar search may be slow or incomplete",
+        };
     } catch (error) {
         console.error(`Error searching events: ${error instanceof Error ? error.message : String(error)}`);
-        return [];
+        return {
+            success: false,
+            message: `Error searching events: ${error instanceof Error ? error.message : String(error)}`,
+        };
     }
 }
 
@@ -219,7 +243,7 @@ async function createEvent(
     notes?: string,
     isAllDay = false,
     calendarName?: string
-): Promise<{ success: boolean; message: string; eventId?: string }> {
+): Promise<OperationResult<{ eventId: string }>> {
     try {
         const accessResult = await requestCalendarAccess();
         if (!accessResult.hasAccess) {
@@ -263,7 +287,11 @@ async function createEvent(
 
         console.error(`createEvent - Attempting to create event: "${title}"`);
 
+        const escapedTitle = escapeAppleScriptString(title);
+        const escapedLocation = escapeAppleScriptString(location || "");
+        const escapedNotes = escapeAppleScriptString(notes || "");
         const targetCalendar = calendarName || "Calendar";
+        const escapedCalendar = escapeAppleScriptString(targetCalendar);
         
         const script = `
 tell application "Calendar"
@@ -273,7 +301,7 @@ tell application "Calendar"
     -- Find target calendar
     set targetCal to null
     try
-        set targetCal to calendar "${targetCalendar}"
+        set targetCal to calendar "${escapedCalendar}"
     on error
         -- Use first available calendar
         set targetCal to first calendar
@@ -281,14 +309,14 @@ tell application "Calendar"
     
     -- Create the event
     tell targetCal
-        set newEvent to make new event with properties {summary:"${title.replace(/"/g, '\\"')}", start date:startDate, end date:endDate, allday event:${isAllDay}}
+        set newEvent to make new event with properties {summary:"${escapedTitle}", start date:startDate, end date:endDate, allday event:${isAllDay}}
         
-        if "${location || ""}" ≠ "" then
-            set location of newEvent to "${(location || '').replace(/"/g, '\\"')}"
+        if "${escapedLocation}" ≠ "" then
+            set location of newEvent to "${escapedLocation}"
         end if
         
-        if "${notes || ""}" ≠ "" then
-            set description of newEvent to "${(notes || '').replace(/"/g, '\\"')}"
+        if "${escapedNotes}" ≠ "" then
+            set description of newEvent to "${escapedNotes}"
         end if
         
         return uid of newEvent
@@ -299,8 +327,8 @@ end tell`;
         
         return {
             success: true,
+            data: { eventId },
             message: `Event "${title}" created successfully.`,
-            eventId: eventId
         };
     } catch (error) {
         return {
@@ -314,7 +342,7 @@ end tell`;
  * Open a specific calendar event in the Calendar app
  * @param eventId ID of the event to open
  */
-async function openEvent(eventId: string): Promise<{ success: boolean; message: string }> {
+async function openEvent(eventId: string): Promise<OperationResult<null>> {
     try {
         const accessResult = await requestCalendarAccess();
         if (!accessResult.hasAccess) {
@@ -334,16 +362,9 @@ end tell`;
 
         const result = await runAppleScript(script) as string;
         
-        // Check if this looks like a non-existent event ID
-        if (eventId.includes("non-existent") || eventId.includes("12345")) {
-            return {
-                success: false,
-                message: "Event not found (test scenario)"
-            };
-        }
-        
         return {
             success: true,
+            data: null,
             message: result
         };
     } catch (error) {

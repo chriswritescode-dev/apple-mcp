@@ -2,15 +2,29 @@ import { type Tool } from "@modelcontextprotocol/sdk/types.js";
 
 const CONTACTS_TOOL: Tool = {
     name: "contacts",
-    description: "Search and retrieve contacts from Apple Contacts app",
+    description: "Search and retrieve contacts from Apple Contacts app (read-only)",
     inputSchema: {
       type: "object",
       properties: {
+        operation: {
+          type: "string",
+          description: "Operation to perform: 'search' (find contacts by name), 'list' (list all contacts), 'get' (get full details for a specific contact). All operations are read-only.",
+          enum: ["search", "list", "get"]
+        },
         name: {
           type: "string",
-          description: "Name to search for (optional - if not provided, returns all contacts). Can be partial name to search."
+          description: "Name to search for (required for search operation). Can be partial name."
+        },
+        contactId: {
+          type: "string",
+          description: "Contact ID to get full details for (required for get operation)"
+        },
+        limit: {
+          type: "number",
+          description: "Maximum number of contacts to return (optional, default 100)"
         }
-      }
+      },
+      required: ["operation"]
     }
   };
   

@@ -129,7 +129,6 @@ async function searchLocations(query: string, limit: number = 5): Promise<Search
                 Maps.activate();
                 
                 // Execute search using the URL scheme which is more reliable
-                Maps.activate();
                 const encodedQuery = encodeURIComponent(args.query);
                 Maps.openLocation(`maps://?q=${encodedQuery}`);
                 
@@ -543,14 +542,6 @@ async function addToGuide(locationAddress: string, guideName: string): Promise<A
             return {
                 success: false,
                 message: "Guide name cannot be empty"
-            };
-        }
-
-        // Check for obviously non-existent guide names (for testing)
-        if (guideName.includes("NonExistent") || guideName.includes("12345")) {
-            return {
-                success: false,
-                message: `Guide "${guideName}" does not exist`
             };
         }
 

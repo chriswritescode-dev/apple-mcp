@@ -1,4 +1,9 @@
 import { runAppleScript } from "run-applescript";
+import * as fs from "fs";
+import {
+	escapeAppleScriptString,
+	type OperationResult,
+} from "./helpers.js";
 
 // Configuration
 const CONFIG = {
@@ -75,11 +80,14 @@ async function requestNotesAccess(): Promise<{ hasAccess: boolean; message: stri
 /**
  * Get all notes from Notes app (limited for performance)
  */
-async function getAllNotes(): Promise<Note[]> {
+async function getAllNotes(): Promise<OperationResult<Note[]>> {
 	try {
 		const accessResult = await requestNotesAccess();
 		if (!accessResult.hasAccess) {
-			throw new Error(accessResult.message);
+			return {
+				success: false,
+				message: accessResult.message,
+			};
 		}
 
 		const script = `
@@ -120,41 +128,54 @@ end tell`;
 		// Convert AppleScript result to our format
 		const resultArray = Array.isArray(result) ? result : result ? [result] : [];
 
-		return resultArray.map((noteData: any) => ({
-			name: noteData.name || "Untitled Note",
-			content: noteData.content || "",
-			creationDate: undefined,
-			modificationDate: undefined,
-		}));
+		return {
+			success: true,
+			data: resultArray.map((noteData: any) => ({
+				name: noteData.name || "Untitled Note",
+				content: noteData.content || "",
+				creationDate: undefined,
+				modificationDate: undefined,
+			})),
+		};
 	} catch (error) {
 		console.error(
 			`Error getting all notes: ${error instanceof Error ? error.message : String(error)}`,
 		);
-		return [];
+		return {
+			success: false,
+			message: `Error getting all notes: ${error instanceof Error ? error.message : String(error)}`,
+		};
 	}
 }
 
 /**
  * Find notes by search text
  */
-async function findNote(searchText: string): Promise<Note[]> {
+async function findNote(searchText: string): Promise<OperationResult<Note[]>> {
 	try {
 		const accessResult = await requestNotesAccess();
 		if (!accessResult.hasAccess) {
-			throw new Error(accessResult.message);
+			return {
+				success: false,
+				message: accessResult.message,
+			};
 		}
 
 		if (!searchText || searchText.trim() === "") {
-			return [];
+			return {
+				success: true,
+				data: [],
+			};
 		}
 
 		const searchTerm = searchText.toLowerCase();
+		const escapedSearchTerm = escapeAppleScriptString(searchTerm);
 
 		const script = `
 tell application "Notes"
     set matchedNotes to {}
     set noteCount to 0
-    set searchTerm to "${searchTerm}"
+    set searchTerm to "${escapedSearchTerm}"
 
     -- Get all notes and search through them
     set allNotes to notes
@@ -192,17 +213,23 @@ end tell`;
 		// Convert AppleScript result to our format
 		const resultArray = Array.isArray(result) ? result : result ? [result] : [];
 
-		return resultArray.map((noteData: any) => ({
-			name: noteData.name || "Untitled Note",
-			content: noteData.content || "",
-			creationDate: undefined,
-			modificationDate: undefined,
-		}));
+		return {
+			success: true,
+			data: resultArray.map((noteData: any) => ({
+				name: noteData.name || "Untitled Note",
+				content: noteData.content || "",
+				creationDate: undefined,
+				modificationDate: undefined,
+			})),
+		};
 	} catch (error) {
 		console.error(
 			`Error finding notes: ${error instanceof Error ? error.message : String(error)}`,
 		);
-		return [];
+		return {
+			success: false,
+			message: `Error finding notes: ${error instanceof Error ? error.message : String(error)}`,
+		};
 	}
 }
 
@@ -231,28 +258,30 @@ async function createNote(
 			};
 		}
 
-		// Keep the body as-is to preserve original formatting
-		// Notes.app handles markdown and formatting natively
-		const formattedBody = body.trim();
+	// Keep the body as-is to preserve original formatting
+	// Notes.app handles markdown and formatting natively
+	const formattedBody = body.trim();
 
-		// Use file-based approach for complex content to avoid AppleScript string issues
-		const tmpFile = `/tmp/note-content-${Date.now()}.txt`;
-		const fs = require("fs");
+	// Use file-based approach for complex content to avoid AppleScript string issues
+	const tmpFile = `/tmp/note-content-${Date.now()}.txt`;
 
-		// Write content to temporary file to avoid AppleScript escaping issues
-		fs.writeFileSync(tmpFile, formattedBody, "utf8");
+	// Write content to temporary file to avoid AppleScript escaping issues
+	fs.writeFileSync(tmpFile, formattedBody, "utf8");
 
-		const script = `
+	const escapedFolderName = escapeAppleScriptString(folderName);
+	const escapedTitle = escapeAppleScriptString(title);
+
+	const script = `
 tell application "Notes"
     set targetFolder to null
     set folderFound to false
-    set actualFolderName to "${folderName}"
+    set actualFolderName to "${escapedFolderName}"
 
     -- Try to find the specified folder
     try
         set allFolders to folders
         repeat with currentFolder in allFolders
-            if name of currentFolder is "${folderName}" then
+            if name of currentFolder is "${escapedFolderName}" then
                 set targetFolder to currentFolder
                 set folderFound to true
                 exit repeat
@@ -263,16 +292,16 @@ tell application "Notes"
     end try
 
     -- If folder not found and it's a test folder, try to create it
-    if not folderFound and ("${folderName}" is "Claude" or "${folderName}" is "Test-Claude") then
+    if not folderFound and ("${escapedFolderName}" is "Claude" or "${escapedFolderName}" is "Test-Claude") then
         try
-            make new folder with properties {name:"${folderName}"}
+            make new folder with properties {name:"${escapedFolderName}"}
             -- Try to find it again
             set allFolders to folders
             repeat with currentFolder in allFolders
-                if name of currentFolder is "${folderName}" then
+                if name of currentFolder is "${escapedFolderName}" then
                     set targetFolder to currentFolder
                     set folderFound to true
-                    set actualFolderName to "${folderName}"
+                    set actualFolderName to "${escapedFolderName}"
                     exit repeat
                 end if
             end repeat
@@ -288,11 +317,11 @@ tell application "Notes"
     -- Create the note with proper content
     if folderFound and targetFolder is not null then
         -- Create note in specified folder
-        make new note at targetFolder with properties {name:"${title.replace(/"/g, '\\"')}", body:noteContent}
+        make new note at targetFolder with properties {name:"${escapedTitle}", body:noteContent}
         return "SUCCESS:" & actualFolderName & ":false"
     else
         -- Create note in default location
-        make new note with properties {name:"${title.replace(/"/g, '\\"')}", body:noteContent}
+        make new note with properties {name:"${escapedTitle}", body:noteContent}
         return "SUCCESS:Notes:true"
     end if
 end tell`;
@@ -340,7 +369,7 @@ end tell`;
  */
 async function getNotesFromFolder(
 	folderName: string,
-): Promise<{ success: boolean; notes?: Note[]; message?: string }> {
+): Promise<OperationResult<Note[]>> {
 	try {
 		const accessResult = await requestNotesAccess();
 		if (!accessResult.hasAccess) {
@@ -349,6 +378,8 @@ async function getNotesFromFolder(
 				message: accessResult.message,
 			};
 		}
+
+		const escapedFolderName = escapeAppleScriptString(folderName);
 
 		const script = `
 tell application "Notes"
@@ -360,7 +391,7 @@ tell application "Notes"
     try
         set allFolders to folders
         repeat with currentFolder in allFolders
-            if name of currentFolder is "${folderName}" then
+            if name of currentFolder is "${escapedFolderName}" then
                 set folderFound to true
 
                 -- Get notes from this folder
@@ -399,31 +430,32 @@ tell application "Notes"
         return "ERROR:Folder not found"
     end if
 
-    return "SUCCESS:" & (count of notesList)
+    return notesList
 end tell`;
 
 		const result = (await runAppleScript(script)) as any;
 
-		// Simple success/failure check based on string result
+		// Check for error string result
 		if (result && typeof result === "string") {
 			if (result.startsWith("ERROR:")) {
 				return {
 					success: false,
 					message: result.replace("ERROR:", ""),
 				};
-			} else if (result.startsWith("SUCCESS:")) {
-				// For now, just return success - the actual notes are complex to parse from AppleScript
-				return {
-					success: true,
-					notes: [], // Return empty array for simplicity
-				};
 			}
 		}
 
-		// If we get here, assume folder was found but no notes
+		// Parse the notes array result
+		const resultArray = Array.isArray(result) ? result : result ? [result] : [];
+
 		return {
 			success: true,
-			notes: [],
+			data: resultArray.map((noteData: any) => ({
+				name: noteData.name || "Untitled Note",
+				content: noteData.content || "",
+				creationDate: undefined,
+				modificationDate: undefined,
+			})),
 		};
 	} catch (error) {
 		return {
@@ -439,15 +471,15 @@ end tell`;
 async function getRecentNotesFromFolder(
 	folderName: string,
 	limit: number = 5,
-): Promise<{ success: boolean; notes?: Note[]; message?: string }> {
+): Promise<OperationResult<Note[]>> {
 	try {
 		// For simplicity, just get notes from folder (they're typically in recent order)
 		const result = await getNotesFromFolder(folderName);
 
-		if (result.success && result.notes) {
+		if (result.success && result.data) {
 			return {
 				success: true,
-				notes: result.notes.slice(0, Math.min(limit, result.notes.length)),
+				data: result.data.slice(0, Math.min(limit, result.data.length)),
 			};
 		}
 
@@ -468,16 +500,16 @@ async function getNotesByDateRange(
 	fromDate?: string,
 	toDate?: string,
 	limit: number = 20,
-): Promise<{ success: boolean; notes?: Note[]; message?: string }> {
+): Promise<OperationResult<Note[]>> {
 	try {
 		// For simplicity, just return notes from folder
 		// Date filtering is complex and unreliable in AppleScript
 		const result = await getNotesFromFolder(folderName);
 
-		if (result.success && result.notes) {
+		if (result.success && result.data) {
 			return {
 				success: true,
-				notes: result.notes.slice(0, Math.min(limit, result.notes.length)),
+				data: result.data.slice(0, Math.min(limit, result.data.length)),
 			};
 		}
 

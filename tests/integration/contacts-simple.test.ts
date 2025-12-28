@@ -1,91 +1,111 @@
 import { describe, it, expect } from "bun:test";
-import { TEST_DATA } from "../fixtures/test-data.js";
 import contactsModule from "../../utils/contacts.js";
 
 describe("Contacts Simple Tests", () => {
-	describe("Basic Contacts Access", () => {
-		it("should access contacts without error", async () => {
-			try {
-				const allNumbers = await contactsModule.getAllNumbers();
+	describe("listContacts", () => {
+		it("should list contacts without error", async () => {
+			const result = await contactsModule.listContacts(5);
 
-				expect(typeof allNumbers).toBe("object");
-				expect(allNumbers).not.toBeNull();
+			expect(result.success).toBe(true);
 
-				console.log(
-					`✅ Successfully accessed contacts, found ${Object.keys(allNumbers).length} contacts`,
-				);
+			if (result.success && result.data) {
+				expect(Array.isArray(result.data)).toBe(true);
+				console.log(`Listed ${result.data.length} contacts`);
 
-				// Basic structure validation
-				for (const [name, phoneNumbers] of Object.entries(allNumbers)) {
-					expect(typeof name).toBe("string");
-					expect(Array.isArray(phoneNumbers)).toBe(true);
+				for (const contact of result.data) {
+					expect(typeof contact.id).toBe("string");
+					expect(typeof contact.firstName).toBe("string");
+					expect(typeof contact.lastName).toBe("string");
+					expect(Array.isArray(contact.phones)).toBe(true);
 				}
-			} catch (error) {
-				console.error("❌ Contacts access failed:", error);
-				console.log(
-					"ℹ️ This may indicate that Contacts permissions need to be granted",
-				);
-
-				// Don't fail the test - just log the issue
-				expect(error).toBeTruthy(); // Acknowledge there's an error
 			}
 		}, 30000);
 	});
 
-	describe("Contact Search", () => {
-		it("should handle contact search gracefully", async () => {
-			try {
-				const phoneNumbers = await contactsModule.findNumber("Test");
+	describe("searchContacts", () => {
+		it("should search contacts by name", async () => {
+			const listResult = await contactsModule.listContacts(1);
+			if (!listResult.success || !listResult.data || listResult.data.length === 0) {
+				console.log("No contacts to search, skipping test");
+				return;
+			}
 
-				expect(Array.isArray(phoneNumbers)).toBe(true);
-				console.log(`✅ Search returned ${phoneNumbers.length} results`);
-			} catch (error) {
-				console.error("❌ Contact search failed:", error);
-				console.log("ℹ️ This may indicate permissions issues");
+			const firstName = listResult.data[0].firstName;
+			if (!firstName) {
+				console.log("First contact has no first name, skipping test");
+				return;
+			}
 
-				// Don't fail the test
-				expect(error).toBeTruthy();
+			const result = await contactsModule.searchContacts(firstName, 5);
+
+			expect(result.success).toBe(true);
+
+			if (result.success && result.data) {
+				expect(Array.isArray(result.data)).toBe(true);
+				expect(result.data.length).toBeGreaterThan(0);
+				console.log(`Search for "${firstName}" returned ${result.data.length} results`);
 			}
 		}, 15000);
 
-		it("should handle phone number lookup gracefully", async () => {
-			try {
-				const contactName = await contactsModule.findContactByPhone(
-					TEST_DATA.PHONE_NUMBER,
-				);
+		it("should return empty array for non-existent name", async () => {
+			const result = await contactsModule.searchContacts("NonExistentName12345XYZ", 5);
 
-				// Should return null or a string, never undefined
-				expect(contactName === null || typeof contactName === "string").toBe(
-					true,
-				);
-
-				if (contactName) {
-					console.log(
-						`✅ Found contact for ${TEST_DATA.PHONE_NUMBER}: ${contactName}`,
-					);
-				} else {
-					console.log(`ℹ️ No contact found for ${TEST_DATA.PHONE_NUMBER}`);
-				}
-			} catch (error) {
-				console.error("❌ Phone lookup failed:", error);
-				expect(error).toBeTruthy();
-			}
+			expect(result.success).toBe(true);
+			expect(result.data).toEqual([]);
 		}, 15000);
 	});
 
-	describe("Error Handling", () => {
-		it("should handle invalid input gracefully", async () => {
-			try {
-				const result1 = await contactsModule.findNumber("");
-				const result2 = await contactsModule.findContactByPhone("");
+	describe("getContactDetails", () => {
+		it("should get full details for a contact", async () => {
+			const listResult = await contactsModule.listContacts(1);
+			if (!listResult.success || !listResult.data || listResult.data.length === 0) {
+				console.log("No contacts available, skipping test");
+				return;
+			}
 
-				expect(Array.isArray(result1)).toBe(true);
-				expect(result2 === null || typeof result2 === "string").toBe(true);
+			const contactId = listResult.data[0].id;
+			if (!contactId) {
+				console.log("First contact has no ID, skipping test");
+				return;
+			}
 
-				console.log("✅ Empty input handled gracefully");
-			} catch (error) {
-				console.log("ℹ️ Empty input caused error (may be expected)");
-				expect(error).toBeTruthy();
+			const result = await contactsModule.getContactDetails(contactId);
+
+			expect(result.success).toBe(true);
+
+			if (result.success && result.data) {
+				expect(result.data.id).toBe(contactId);
+				expect(typeof result.data.firstName).toBe("string");
+				expect(typeof result.data.lastName).toBe("string");
+				expect(Array.isArray(result.data.phones)).toBe(true);
+				expect(Array.isArray(result.data.emails)).toBe(true);
+				expect(Array.isArray(result.data.addresses)).toBe(true);
+				console.log(`Got details for contact: ${result.data.firstName} ${result.data.lastName}`);
+			}
+		}, 15000);
+
+		it("should fail for invalid contact ID", async () => {
+			const result = await contactsModule.getContactDetails("invalid-id-12345");
+
+			expect(result.success).toBe(false);
+			expect(result.message).toBeDefined();
+		}, 15000);
+
+		it("should fail for empty contact ID", async () => {
+			const result = await contactsModule.getContactDetails("");
+
+			expect(result.success).toBe(false);
+			expect(result.message).toBe("Contact ID is required");
+		}, 5000);
+	});
+
+	describe("Legacy Functions (used internally)", () => {
+		it("should find number by name (legacy)", async () => {
+			const result = await contactsModule.findNumber("");
+
+			expect(result.success).toBe(true);
+			if (result.success && result.data) {
+				expect(Array.isArray(result.data)).toBe(true);
 			}
 		}, 10000);
 	});

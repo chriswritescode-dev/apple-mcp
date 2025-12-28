@@ -1,11 +1,35 @@
 import { runAppleScript } from "run-applescript";
+import {
+	escapeAppleScriptString,
+	type OperationResult,
+} from "./helpers.js";
 
 // Configuration
 const CONFIG = {
-	// Maximum contacts to process (increased to handle larger contact lists)
 	MAX_CONTACTS: 1000,
-	// Timeout for operations
+	DEFAULT_LIMIT: 100,
 	TIMEOUT_MS: 10000,
+};
+
+export type ContactSummary = {
+	id: string;
+	firstName: string;
+	lastName: string;
+	phones: string[];
+};
+
+export type ContactDetails = {
+	id: string;
+	firstName: string;
+	lastName: string;
+	nickname: string;
+	organization: string;
+	jobTitle: string;
+	phones: { label: string; value: string }[];
+	emails: { label: string; value: string }[];
+	addresses: { label: string; street: string; city: string; state: string; zip: string; country: string }[];
+	birthday: string;
+	note: string;
 };
 
 async function checkContactsAccess(): Promise<boolean> {
@@ -50,11 +74,421 @@ async function requestContactsAccess(): Promise<{ hasAccess: boolean; message: s
 	}
 }
 
-async function getAllNumbers(): Promise<{ [key: string]: string[] }> {
+async function listContacts(limit: number = CONFIG.DEFAULT_LIMIT): Promise<
+	OperationResult<ContactSummary[]>
+> {
 	try {
 		const accessResult = await requestContactsAccess();
 		if (!accessResult.hasAccess) {
-			throw new Error(accessResult.message);
+			return {
+				success: false,
+				message: accessResult.message,
+			};
+		}
+
+		const maxContacts = Math.min(limit, CONFIG.MAX_CONTACTS);
+
+		const script = `
+tell application "Contacts"
+    set resultText to ""
+    set contactCount to 0
+    set allPeople to people
+
+    repeat with i from 1 to (count of allPeople)
+        if contactCount >= ${maxContacts} then exit repeat
+
+        try
+            set currentPerson to item i of allPeople
+            set personId to id of currentPerson
+            set personFirstName to ""
+            set personLastName to ""
+            set personPhones to ""
+
+            try
+                set personFirstName to first name of currentPerson
+            end try
+            try
+                set personLastName to last name of currentPerson
+            end try
+
+            try
+                set phonesList to phones of currentPerson
+                set phoneItems to {}
+                repeat with phoneItem in phonesList
+                    try
+                        set phoneValue to value of phoneItem
+                        if phoneValue is not "" then
+                            set phoneItems to phoneItems & {phoneValue}
+                        end if
+                    end try
+                end repeat
+                repeat with j from 1 to count of phoneItems
+                    if j > 1 then set personPhones to personPhones & "|||"
+                    set personPhones to personPhones & (item j of phoneItems)
+                end repeat
+            end try
+
+            if contactCount > 0 then
+                set resultText to resultText & "%%%"
+            end if
+            set resultText to resultText & personId & ":::" & personFirstName & ":::" & personLastName & ":::" & personPhones
+            set contactCount to contactCount + 1
+        end try
+    end repeat
+
+    return resultText
+end tell`;
+
+		const result = (await runAppleScript(script)) as string;
+		
+		if (!result || result.trim() === "") {
+			return { success: true, data: [] };
+		}
+
+		const cleanValue = (val: string | undefined) => {
+			if (!val || val === "missing value") return "";
+			return val;
+		};
+
+		const contacts: ContactSummary[] = result.split("%%%").map((line: string) => {
+			const [id, firstName, lastName, phonesStr] = line.split(":::");
+			return {
+				id: cleanValue(id),
+				firstName: cleanValue(firstName),
+				lastName: cleanValue(lastName),
+				phones: phonesStr ? phonesStr.split("|||").filter(Boolean) : [],
+			};
+		});
+
+		return {
+			success: true,
+			data: contacts,
+		};
+	} catch (error) {
+		console.error(
+			`Error listing contacts: ${error instanceof Error ? error.message : String(error)}`,
+		);
+		return {
+			success: false,
+			message: `Error listing contacts: ${error instanceof Error ? error.message : String(error)}`,
+		};
+	}
+}
+
+async function searchContacts(name: string, limit: number = CONFIG.DEFAULT_LIMIT): Promise<
+	OperationResult<ContactSummary[]>
+> {
+	try {
+		const accessResult = await requestContactsAccess();
+		if (!accessResult.hasAccess) {
+			return {
+				success: false,
+				message: accessResult.message,
+			};
+		}
+
+		if (!name || name.trim() === "") {
+			return {
+				success: true,
+				data: [],
+			};
+		}
+
+		const searchName = name.toLowerCase().trim();
+		const escapedSearchName = escapeAppleScriptString(searchName);
+		const maxContacts = Math.min(limit, CONFIG.MAX_CONTACTS);
+
+		const script = `
+tell application "Contacts"
+    set resultText to ""
+    set searchText to "${escapedSearchName}"
+    set allPeople to people
+    set matchCount to 0
+
+    repeat with i from 1 to (count of allPeople)
+        if matchCount >= ${maxContacts} then exit repeat
+
+        try
+            set currentPerson to item i of allPeople
+            set personName to name of currentPerson
+            set lowerPersonName to (do shell script "echo " & quoted form of personName & " | tr '[:upper:]' '[:lower:]'")
+
+            if lowerPersonName contains searchText or searchText contains lowerPersonName then
+                set personId to id of currentPerson
+                set personFirstName to ""
+                set personLastName to ""
+                set personPhones to ""
+
+                try
+                    set personFirstName to first name of currentPerson
+                end try
+                try
+                    set personLastName to last name of currentPerson
+                end try
+
+                try
+                    set phonesList to phones of currentPerson
+                    set phoneItems to {}
+                    repeat with phoneItem in phonesList
+                        try
+                            set phoneValue to value of phoneItem
+                            if phoneValue is not "" then
+                                set phoneItems to phoneItems & {phoneValue}
+                            end if
+                        end try
+                    end repeat
+                    repeat with j from 1 to count of phoneItems
+                        if j > 1 then set personPhones to personPhones & "|||"
+                        set personPhones to personPhones & (item j of phoneItems)
+                    end repeat
+                end try
+
+                if matchCount > 0 then
+                    set resultText to resultText & "%%%"
+                end if
+                set resultText to resultText & personId & ":::" & personFirstName & ":::" & personLastName & ":::" & personPhones
+                set matchCount to matchCount + 1
+            end if
+        end try
+    end repeat
+
+    return resultText
+end tell`;
+
+		const result = (await runAppleScript(script)) as string;
+		
+		if (!result || result.trim() === "") {
+			return { success: true, data: [] };
+		}
+
+		const cleanValue = (val: string | undefined) => {
+			if (!val || val === "missing value") return "";
+			return val;
+		};
+
+		const contacts: ContactSummary[] = result.split("%%%").map((line: string) => {
+			const [id, firstName, lastName, phonesStr] = line.split(":::");
+			return {
+				id: cleanValue(id),
+				firstName: cleanValue(firstName),
+				lastName: cleanValue(lastName),
+				phones: phonesStr ? phonesStr.split("|||").filter(Boolean) : [],
+			};
+		});
+
+		return {
+			success: true,
+			data: contacts,
+		};
+	} catch (error) {
+		console.error(
+			`Error searching contacts: ${error instanceof Error ? error.message : String(error)}`,
+		);
+		return {
+			success: false,
+			message: `Error searching contacts: ${error instanceof Error ? error.message : String(error)}`,
+		};
+	}
+}
+
+async function getContactDetails(contactId: string): Promise<
+	OperationResult<ContactDetails>
+> {
+	try {
+		const accessResult = await requestContactsAccess();
+		if (!accessResult.hasAccess) {
+			return {
+				success: false,
+				message: accessResult.message,
+			};
+		}
+
+		if (!contactId || contactId.trim() === "") {
+			return {
+				success: false,
+				message: "Contact ID is required",
+			};
+		}
+
+		const escapedContactId = escapeAppleScriptString(contactId);
+
+		const script = `
+tell application "Contacts"
+    try
+        set thePerson to first person whose id is "${escapedContactId}"
+        
+        set personFirstName to ""
+        set personLastName to ""
+        set personNickname to ""
+        set personOrg to ""
+        set personJobTitle to ""
+        set personBirthday to ""
+        set personNote to ""
+        
+        try
+            set personFirstName to first name of thePerson
+        end try
+        try
+            set personLastName to last name of thePerson
+        end try
+        try
+            set personNickname to nickname of thePerson
+        end try
+        try
+            set personOrg to organization of thePerson
+        end try
+        try
+            set personJobTitle to job title of thePerson
+        end try
+        try
+            set bday to birth date of thePerson
+            set personBirthday to (bday as string)
+        end try
+        try
+            set personNote to note of thePerson
+        end try
+
+        set phonesStr to ""
+        try
+            set phonesList to phones of thePerson
+            set phoneCount to 0
+            repeat with phoneItem in phonesList
+                set phoneLabel to label of phoneItem
+                set phoneValue to value of phoneItem
+                if phoneCount > 0 then set phonesStr to phonesStr & "|||"
+                set phonesStr to phonesStr & phoneLabel & ":::" & phoneValue
+                set phoneCount to phoneCount + 1
+            end repeat
+        end try
+
+        set emailsStr to ""
+        try
+            set emailsList to emails of thePerson
+            set emailCount to 0
+            repeat with emailItem in emailsList
+                set emailLabel to label of emailItem
+                set emailValue to value of emailItem
+                if emailCount > 0 then set emailsStr to emailsStr & "|||"
+                set emailsStr to emailsStr & emailLabel & ":::" & emailValue
+                set emailCount to emailCount + 1
+            end repeat
+        end try
+
+        set addressesStr to ""
+        try
+            set addrList to addresses of thePerson
+            set addrCount to 0
+            repeat with addrItem in addrList
+                set addrLabel to label of addrItem
+                set addrStreet to ""
+                set addrCity to ""
+                set addrState to ""
+                set addrZip to ""
+                set addrCountry to ""
+                try
+                    set addrStreet to street of addrItem
+                end try
+                try
+                    set addrCity to city of addrItem
+                end try
+                try
+                    set addrState to state of addrItem
+                end try
+                try
+                    set addrZip to zip of addrItem
+                end try
+                try
+                    set addrCountry to country of addrItem
+                end try
+                if addrCount > 0 then set addressesStr to addressesStr & "|||"
+                set addressesStr to addressesStr & addrLabel & ":::" & addrStreet & ":::" & addrCity & ":::" & addrState & ":::" & addrZip & ":::" & addrCountry
+                set addrCount to addrCount + 1
+            end repeat
+        end try
+
+        set resultStr to personFirstName & "%%%" & personLastName & "%%%" & personNickname & "%%%" & personOrg & "%%%" & personJobTitle & "%%%" & personBirthday & "%%%" & personNote & "%%%" & phonesStr & "%%%" & emailsStr & "%%%" & addressesStr
+        return resultStr
+    on error errMsg
+        error "Contact not found: " & errMsg
+    end try
+end tell`;
+
+		const result = (await runAppleScript(script)) as string;
+		
+		const cleanValue = (val: string | undefined) => {
+			if (!val || val === "missing value") return "";
+			return val;
+		};
+
+		const cleanLabel = (label: string | undefined) => {
+			if (!label) return "";
+			return label.replace(/_\$!<|>!\$_/g, "");
+		};
+		
+		const parts = result.split("%%%");
+		const [firstName, lastName, nickname, organization, jobTitle, birthday, note, phonesStr, emailsStr, addressesStr] = parts;
+
+		const phones = phonesStr ? phonesStr.split("|||").filter(Boolean).map((p: string) => {
+			const [label, value] = p.split(":::");
+			return { label: cleanLabel(label), value: cleanValue(value) };
+		}) : [];
+
+		const emails = emailsStr ? emailsStr.split("|||").filter(Boolean).map((e: string) => {
+			const [label, value] = e.split(":::");
+			return { label: cleanLabel(label), value: cleanValue(value) };
+		}) : [];
+
+		const addresses = addressesStr ? addressesStr.split("|||").filter(Boolean).map((a: string) => {
+			const [label, street, city, state, zip, country] = a.split(":::");
+			return {
+				label: cleanLabel(label),
+				street: cleanValue(street),
+				city: cleanValue(city),
+				state: cleanValue(state),
+				zip: cleanValue(zip),
+				country: cleanValue(country),
+			};
+		}) : [];
+
+		const contact: ContactDetails = {
+			id: contactId,
+			firstName: cleanValue(firstName),
+			lastName: cleanValue(lastName),
+			nickname: cleanValue(nickname),
+			organization: cleanValue(organization),
+			jobTitle: cleanValue(jobTitle),
+			birthday: cleanValue(birthday),
+			note: cleanValue(note),
+			phones,
+			emails,
+			addresses,
+		};
+
+		return {
+			success: true,
+			data: contact,
+		};
+	} catch (error) {
+		console.error(
+			`Error getting contact details: ${error instanceof Error ? error.message : String(error)}`,
+		);
+		return {
+			success: false,
+			message: `Error getting contact details: ${error instanceof Error ? error.message : String(error)}`,
+		};
+	}
+}
+
+async function getAllNumbers(): Promise<
+	OperationResult<{ [key: string]: string[] }>
+> {
+	try {
+		const accessResult = await requestContactsAccess();
+		if (!accessResult.hasAccess) {
+			return {
+				success: false,
+				message: accessResult.message,
+			};
 		}
 
 		const script = `
@@ -117,33 +551,46 @@ end tell`;
 			}
 		}
 
-		return phoneNumbers;
+		return {
+			success: true,
+			data: phoneNumbers,
+		};
 	} catch (error) {
 		console.error(
 			`Error getting all contacts: ${error instanceof Error ? error.message : String(error)}`,
 		);
-		return {};
+		return {
+			success: false,
+			message: `Error getting all contacts: ${error instanceof Error ? error.message : String(error)}`,
+		};
 	}
 }
 
-async function findNumber(name: string): Promise<string[]> {
+async function findNumber(name: string): Promise<OperationResult<string[]>> {
 	try {
 		const accessResult = await requestContactsAccess();
 		if (!accessResult.hasAccess) {
-			throw new Error(accessResult.message);
+			return {
+				success: false,
+				message: accessResult.message,
+			};
 		}
 
 		if (!name || name.trim() === "") {
-			return [];
+			return {
+				success: true,
+				data: [],
+			};
 		}
 
 		const searchName = name.toLowerCase().trim();
+		const escapedSearchName = escapeAppleScriptString(searchName);
 
 		// First try exact and partial matching with AppleScript
 		const script = `
 tell application "Contacts"
     set matchedPhones to {}
-    set searchText to "${searchName}"
+    set searchText to "${escapedSearchName}"
 
     -- Get a limited number of people to search through
     set allPeople to people
@@ -216,12 +663,20 @@ end tell`;
 			console.error(
 				`No AppleScript matches for "${name}", trying comprehensive search...`,
 			);
-			const allNumbers = await getAllNumbers();
+			const allNumbersResult = await getAllNumbers();
+			if (!allNumbersResult.success || !allNumbersResult.data) {
+				return {
+					success: false,
+					message:
+						allNumbersResult.message || "Failed to get contacts for search",
+				};
+			}
+			const allNumbers = allNumbersResult.data;
 
 			// Helper function to clean name for better matching (remove emojis, extra chars)
-			const cleanName = (name: string) => {
+			const cleanName = (n: string) => {
 				return (
-					name
+					n
 						.toLowerCase()
 						// Remove emojis and special characters
 						.replace(
@@ -254,8 +709,8 @@ end tell`;
 				(personName: string) => searchName.includes(cleanName(personName)),
 				// First name match (handle variations)
 				(personName: string) => {
-					const cleanedName = cleanName(personName);
-					const firstWord = cleanedName.split(" ")[0];
+					const cleanedN = cleanName(personName);
+					const firstWord = cleanedN.split(" ")[0];
 					return (
 						firstWord === searchName ||
 						firstWord.startsWith(searchName) ||
@@ -267,15 +722,15 @@ end tell`;
 				},
 				// Last name match
 				(personName: string) => {
-					const cleanedName = cleanName(personName);
-					const nameParts = cleanedName.split(" ");
+					const cleanedN = cleanName(personName);
+					const nameParts = cleanedN.split(" ");
 					const lastName = nameParts[nameParts.length - 1];
 					return lastName === searchName || lastName.startsWith(searchName);
 				},
 				// Substring match in any word
 				(personName: string) => {
-					const cleanedName = cleanName(personName);
-					const words = cleanedName.split(" ");
+					const cleanedN = cleanName(personName);
+					const words = cleanedN.split(" ");
 					return words.some(
 						(word) =>
 							word.includes(searchName) ||
@@ -293,54 +748,82 @@ end tell`;
 						`Found ${matches.length} matches using fuzzy strategy for "${name}": ${matches.join(", ")}`,
 					);
 					// Return numbers from the first match for consistency
-					return allNumbers[matches[0]] || [];
+					return {
+						success: true,
+						data: allNumbers[matches[0]] || [],
+					};
 				}
 			}
 		}
 
-		return resultArray.filter((phone: any) => phone && phone.trim() !== "");
+		return {
+			success: true,
+			data: resultArray.filter(
+				(phone: string) => phone && phone.trim() !== "",
+			),
+		};
 	} catch (error) {
 		console.error(
 			`Error finding contact: ${error instanceof Error ? error.message : String(error)}`,
 		);
 		// Final fallback - try simple fuzzy matching
 		try {
-			const allNumbers = await getAllNumbers();
-			const searchName = name.toLowerCase().trim();
-			const closestMatch = Object.keys(allNumbers).find(
-				(personName) =>
-					personName.toLowerCase().includes(searchName) ||
-					searchName.includes(personName.toLowerCase()),
-			);
-			if (closestMatch) {
-				console.error(`Fallback found match for "${name}": ${closestMatch}`);
-				return allNumbers[closestMatch];
+			const allNumbersResult = await getAllNumbers();
+			if (allNumbersResult.success && allNumbersResult.data) {
+				const allNumbers = allNumbersResult.data;
+				const fallbackSearchName = name.toLowerCase().trim();
+				const closestMatch = Object.keys(allNumbers).find(
+					(personName) =>
+						personName.toLowerCase().includes(fallbackSearchName) ||
+						fallbackSearchName.includes(personName.toLowerCase()),
+				);
+				if (closestMatch) {
+					console.error(
+						`Fallback found match for "${name}": ${closestMatch}`,
+					);
+					return {
+						success: true,
+						data: allNumbers[closestMatch],
+					};
+				}
 			}
 		} catch (fallbackError) {
 			console.error(`Fallback search also failed: ${fallbackError}`);
 		}
-		return [];
+		return {
+			success: false,
+			message: `Error finding contact: ${error instanceof Error ? error.message : String(error)}`,
+		};
 	}
 }
 
-async function findContactByPhone(phoneNumber: string): Promise<string | null> {
+async function findContactByPhone(
+	phoneNumber: string,
+): Promise<OperationResult<string | null>> {
 	try {
 		const accessResult = await requestContactsAccess();
 		if (!accessResult.hasAccess) {
-			throw new Error(accessResult.message);
+			return {
+				success: false,
+				message: accessResult.message,
+			};
 		}
 
 		if (!phoneNumber || phoneNumber.trim() === "") {
-			return null;
+			return {
+				success: true,
+				data: null,
+			};
 		}
 
 		// Normalize the phone number for comparison
 		const searchNumber = phoneNumber.replace(/[^0-9+]/g, "");
+		const escapedSearchNumber = escapeAppleScriptString(searchNumber);
 
 		const script = `
 tell application "Contacts"
     set foundName to ""
-    set searchPhone to "${searchNumber}"
+    set searchPhone to "${escapedSearchNumber}"
 
     -- Get a limited number of people to search through
     set allPeople to people
@@ -383,19 +866,29 @@ end tell`;
 		const result = (await runAppleScript(script)) as string;
 
 		if (result && result.trim() !== "") {
-			return result;
+			return {
+				success: true,
+				data: result,
+			};
 		}
 
 		// Fallback to more comprehensive search using getAllNumbers
-		const allContacts = await getAllNumbers();
+		const allContactsResult = await getAllNumbers();
+		if (!allContactsResult.success || !allContactsResult.data) {
+			return {
+				success: true,
+				data: null,
+			};
+		}
+		const allContacts = allContactsResult.data;
 
 		for (const [contactName, numbers] of Object.entries(allContacts)) {
-			const normalizedNumbers = numbers.map((num) =>
+			const normalizedNumbers = numbers.map((num: string) =>
 				num.replace(/[^0-9+]/g, ""),
 			);
 			if (
 				normalizedNumbers.some(
-					(num) =>
+					(num: string) =>
 						num === searchNumber ||
 						num === `+${searchNumber}` ||
 						num === `+1${searchNumber}` ||
@@ -404,17 +897,34 @@ end tell`;
 						num.includes(searchNumber),
 				)
 			) {
-				return contactName;
+				return {
+					success: true,
+					data: contactName,
+				};
 			}
 		}
 
-		return null;
+		return {
+			success: true,
+			data: null,
+		};
 	} catch (error) {
 		console.error(
 			`Error finding contact by phone: ${error instanceof Error ? error.message : String(error)}`,
 		);
-		return null;
+		return {
+			success: false,
+			message: `Error finding contact by phone: ${error instanceof Error ? error.message : String(error)}`,
+		};
 	}
 }
 
-export default { getAllNumbers, findNumber, findContactByPhone, requestContactsAccess };
+export default { 
+	listContacts, 
+	searchContacts, 
+	getContactDetails,
+	getAllNumbers, 
+	findNumber, 
+	findContactByPhone, 
+	requestContactsAccess 
+};

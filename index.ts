@@ -204,32 +204,69 @@ function initServer() {
 			}
 
 			switch (name) {
-				case "contacts": {
-					if (!isContactsArgs(args)) {
-						throw new Error("Invalid arguments for contacts tool");
-					}
+			case "contacts": {
+				if (!isContactsArgs(args)) {
+					throw new Error("Invalid arguments for contacts tool");
+				}
 
-					try {
-						const contactsModule = await loadModule("contacts");
+				try {
+					const contactsModule = await loadModule("contacts");
+					const { operation } = args;
 
-						if (args.name) {
-							const numbers = await contactsModule.findNumber(args.name);
+					switch (operation) {
+						case "search": {
+							if (!args.name) {
+								throw new Error("Name is required for search operation");
+							}
+							const result = await contactsModule.searchContacts(args.name, args.limit);
+							if (!result.success) {
+								return {
+									content: [{ type: "text", text: result.message || "Error searching contacts" }],
+									isError: true,
+								};
+							}
+							const contacts = result.data || [];
+							
+							if (contacts.length === 0) {
+								return {
+									content: [
+										{
+											type: "text",
+											text: `No contacts found matching "${args.name}". Try a different name or use 'list' operation to see all contacts.`,
+										},
+									],
+									isError: false,
+								};
+							}
+
+							const formattedContacts = contacts.map((c) => {
+								const name = [c.firstName, c.lastName].filter(Boolean).join(" ") || "(No name)";
+								const phones = c.phones.length > 0 ? c.phones.join(", ") : "(No phone)";
+								return `${name} | ${phones} | ID: ${c.id}`;
+							});
+
 							return {
 								content: [
 									{
 										type: "text",
-										text: numbers.length
-											? `${args.name}: ${numbers.join(", ")}`
-											: `No contact found for "${args.name}". Try a different name or use no name parameter to list all contacts.`,
+										text: `Found ${contacts.length} contact(s) matching "${args.name}":\n\n${formattedContacts.join("\n")}`,
 									},
 								],
 								isError: false,
 							};
-						} else {
-							const allNumbers = await contactsModule.getAllNumbers();
-							const contactCount = Object.keys(allNumbers).length;
+						}
 
-							if (contactCount === 0) {
+						case "list": {
+							const result = await contactsModule.listContacts(args.limit);
+							if (!result.success) {
+								return {
+									content: [{ type: "text", text: result.message || "Error listing contacts" }],
+									isError: true,
+								};
+							}
+							const contacts = result.data || [];
+
+							if (contacts.length === 0) {
 								return {
 									content: [
 										{
@@ -241,36 +278,91 @@ function initServer() {
 								};
 							}
 
-							const formattedContacts = Object.entries(allNumbers)
-								.filter(([_, phones]) => phones.length > 0)
-								.map(([name, phones]) => `${name}: ${phones.join(", ")}`);
+							const formattedContacts = contacts.map((c) => {
+								const name = [c.firstName, c.lastName].filter(Boolean).join(" ") || "(No name)";
+								const phones = c.phones.length > 0 ? c.phones.join(", ") : "(No phone)";
+								return `${name} | ${phones} | ID: ${c.id}`;
+							});
 
 							return {
 								content: [
 									{
 										type: "text",
-										text:
-											formattedContacts.length > 0
-												? `Found ${contactCount} contacts:\n\n${formattedContacts.join("\n")}`
-												: "Found contacts but none have phone numbers. Try searching by name to see more details.",
+										text: `Found ${contacts.length} contacts:\n\n${formattedContacts.join("\n")}`,
 									},
 								],
 								isError: false,
 							};
 						}
-					} catch (error) {
-						const errorMessage = error instanceof Error ? error.message : String(error);
-						return {
-							content: [
-								{
-									type: "text",
-									text: errorMessage.includes("access") ? errorMessage : `Error accessing contacts: ${errorMessage}`,
-								},
-							],
-							isError: true,
-						};
+
+						case "get": {
+							if (!args.contactId) {
+								throw new Error("Contact ID is required for get operation");
+							}
+							const result = await contactsModule.getContactDetails(args.contactId);
+							if (!result.success) {
+								return {
+									content: [{ type: "text", text: result.message || "Error getting contact details" }],
+									isError: true,
+								};
+							}
+							const contact = result.data!;
+							
+							const lines: string[] = [];
+							const fullName = [contact.firstName, contact.lastName].filter(Boolean).join(" ");
+							lines.push(`Name: ${fullName || "(No name)"}`);
+							if (contact.nickname) lines.push(`Nickname: ${contact.nickname}`);
+							if (contact.organization) lines.push(`Organization: ${contact.organization}`);
+							if (contact.jobTitle) lines.push(`Job Title: ${contact.jobTitle}`);
+							if (contact.birthday) lines.push(`Birthday: ${contact.birthday}`);
+							
+							if (contact.phones.length > 0) {
+								lines.push(`\nPhones:`);
+								contact.phones.forEach((p) => lines.push(`  ${p.label}: ${p.value}`));
+							}
+							
+							if (contact.emails.length > 0) {
+								lines.push(`\nEmails:`);
+								contact.emails.forEach((e) => lines.push(`  ${e.label}: ${e.value}`));
+							}
+							
+							if (contact.addresses.length > 0) {
+								lines.push(`\nAddresses:`);
+								contact.addresses.forEach((a) => {
+									const addrParts = [a.street, a.city, a.state, a.zip, a.country].filter(Boolean);
+									lines.push(`  ${a.label}: ${addrParts.join(", ")}`);
+								});
+							}
+							
+							if (contact.note) lines.push(`\nNotes: ${contact.note}`);
+
+							return {
+								content: [
+									{
+										type: "text",
+										text: lines.join("\n"),
+									},
+								],
+								isError: false,
+							};
+						}
+
+						default:
+							throw new Error(`Unknown operation: ${operation}`);
 					}
+				} catch (error) {
+					const errorMessage = error instanceof Error ? error.message : String(error);
+					return {
+						content: [
+							{
+								type: "text",
+								text: errorMessage.includes("access") ? errorMessage : `Error accessing contacts: ${errorMessage}`,
+							},
+						],
+						isError: true,
+					};
 				}
+			}
 
 				case "notes": {
 					if (!isNotesArgs(args)) {
@@ -289,14 +381,21 @@ function initServer() {
 									);
 								}
 
-								const foundNotes = await notesModule.findNote(args.searchText);
+								const searchResult = await notesModule.findNote(args.searchText);
+								if (!searchResult.success) {
+									return {
+										content: [{ type: "text", text: searchResult.message || "Error searching notes" }],
+										isError: true,
+									};
+								}
+								const foundNotes = searchResult.data || [];
 								return {
 									content: [
 										{
 											type: "text",
 											text: foundNotes.length
 												? foundNotes
-														.map((note) => `${note.name}:\n${note.content}`)
+														.map((note: { name: string; content: string }) => `${note.name}:\n${note.content}`)
 														.join("\n\n")
 												: `No notes found for "${args.searchText}"`,
 										},
@@ -306,14 +405,21 @@ function initServer() {
 							}
 
 							case "list": {
-								const allNotes = await notesModule.getAllNotes();
+								const listResult = await notesModule.getAllNotes();
+								if (!listResult.success) {
+									return {
+										content: [{ type: "text", text: listResult.message || "Error listing notes" }],
+										isError: true,
+									};
+								}
+								const allNotes = listResult.data || [];
 								return {
 									content: [
 										{
 											type: "text",
 											text: allNotes.length
 												? allNotes
-														.map((note) => `${note.name}:\n${note.content}`)
+														.map((note: { name: string; content: string }) => `${note.name}:\n${note.content}`)
 														.join("\n\n")
 												: "No notes exist.",
 										},
@@ -398,10 +504,17 @@ function initServer() {
 										"Phone number is required for read operation",
 									);
 								}
-								const messages = await messageModule.readMessages(
+								const readResult = await messageModule.readMessages(
 									args.phoneNumber,
 									args.limit,
 								);
+								if (!readResult.success) {
+									return {
+										content: [{ type: "text", text: readResult.message || "Error reading messages" }],
+										isError: true,
+									};
+								}
+								const messages = readResult.data || [];
 								return {
 									content: [
 										{
@@ -410,7 +523,7 @@ function initServer() {
 												messages.length > 0
 													? messages
 															.map(
-																(msg) =>
+																(msg: { date: string; is_from_me: boolean; sender: string; content: string }) =>
 																	`[${new Date(msg.date).toLocaleString()}] ${msg.is_from_me ? "Me" : msg.sender}: ${msg.content}`,
 															)
 															.join("\n")
@@ -427,11 +540,18 @@ function initServer() {
 										"Phone number, message, and scheduled time are required for schedule operation",
 									);
 								}
-								const scheduledMsg = await messageModule.scheduleMessage(
+								const scheduleResult = await messageModule.scheduleMessage(
 									args.phoneNumber,
 									args.message,
 									new Date(args.scheduledTime),
 								);
+								if (!scheduleResult.success) {
+									return {
+										content: [{ type: "text", text: scheduleResult.message || "Error scheduling message" }],
+										isError: true,
+									};
+								}
+								const scheduledMsg = scheduleResult.data!;
 								return {
 									content: [
 										{
@@ -444,18 +564,26 @@ function initServer() {
 							}
 
 							case "unread": {
-								const messages = await messageModule.getUnreadMessages(
+								const unreadResult = await messageModule.getUnreadMessages(
 									args.limit,
 								);
+								if (!unreadResult.success) {
+									return {
+										content: [{ type: "text", text: unreadResult.message || "Error getting unread messages" }],
+										isError: true,
+									};
+								}
+								const unreadMessages = unreadResult.data || [];
 
 								// Look up contact names for all messages
 								const contactsModule = await loadModule("contacts");
 								const messagesWithNames = await Promise.all(
-									messages.map(async (msg) => {
+									unreadMessages.map(async (msg: { is_from_me: boolean; sender: string; date: string; content: string }) => {
 										// Only look up names for messages not from me
 										if (!msg.is_from_me) {
-											const contactName =
+											const contactResult =
 												await contactsModule.findContactByPhone(msg.sender);
+											const contactName = contactResult.success ? contactResult.data : null;
 											return {
 												...msg,
 												displayName: contactName || msg.sender, // Use contact name if found, otherwise use phone/email
@@ -477,7 +605,7 @@ function initServer() {
 													? `Found ${messagesWithNames.length} unread message(s):\n` +
 														messagesWithNames
 															.map(
-																(msg) =>
+																(msg: { date: string; displayName: string; content: string }) =>
 																	`[${new Date(msg.date).toLocaleString()}] From ${msg.displayName}:\n${msg.content}`,
 															)
 															.join("\n\n")
@@ -785,8 +913,16 @@ function initServer() {
 
 						if (operation === "list") {
 							// List all reminders
-							const lists = await remindersModule.getAllLists();
-							const allReminders = await remindersModule.getAllReminders();
+							const listsResult = await remindersModule.getAllLists();
+							const allRemindersResult = await remindersModule.getAllReminders();
+							if (!listsResult.success || !allRemindersResult.success) {
+								return {
+									content: [{ type: "text", text: listsResult.message || allRemindersResult.message || "Error listing reminders" }],
+									isError: true,
+								};
+							}
+							const lists = listsResult.data || [];
+							const allReminders = allRemindersResult.data || [];
 							return {
 								content: [
 									{
@@ -801,9 +937,16 @@ function initServer() {
 						} else if (operation === "search") {
 							// Search for reminders
 							const { searchText } = args;
-							const results = await remindersModule.searchReminders(
+							const searchResult = await remindersModule.searchReminders(
 								searchText!,
 							);
+							if (!searchResult.success) {
+								return {
+									content: [{ type: "text", text: searchResult.message || "Error searching reminders" }],
+									isError: true,
+								};
+							}
+							const results = searchResult.data || [];
 							return {
 								content: [
 									{
@@ -821,45 +964,61 @@ function initServer() {
 							// Open a reminder
 							const { searchText } = args;
 							const result = await remindersModule.openReminder(searchText!);
+							const reminder = result.success && result.data ? result.data : null;
 							return {
 								content: [
 									{
 										type: "text",
 										text: result.success
-											? `Opened Reminders app. Found reminder: ${result.reminder?.name}`
-											: result.message,
+											? `Opened Reminders app. Found reminder: ${reminder?.name}`
+											: result.message || "Error opening reminder",
 									},
 								],
-								...result,
+								success: result.success,
+								reminder,
 								isError: !result.success,
 							};
 						} else if (operation === "create") {
 							// Create a reminder
 							const { name, listName, notes, dueDate } = args;
-							const result = await remindersModule.createReminder(
+							const createResult = await remindersModule.createReminder(
 								name!,
 								listName,
 								notes,
 								dueDate,
 							);
+							if (!createResult.success) {
+								return {
+									content: [{ type: "text", text: createResult.message || "Error creating reminder" }],
+									isError: true,
+								};
+							}
+							const createdReminder = createResult.data!;
 							return {
 								content: [
 									{
 										type: "text",
-										text: `Created reminder "${result.name}" ${listName ? `in list "${listName}"` : ""}.`,
+										text: `Created reminder "${createdReminder.name}" ${listName ? `in list "${listName}"` : ""}.`,
 									},
 								],
 								success: true,
-								reminder: result,
+								reminder: createdReminder,
 								isError: false,
 							};
 						} else if (operation === "listById") {
 							// Get reminders from a specific list by ID
 							const { listId, props } = args;
-							const results = await remindersModule.getRemindersFromListById(
+							const listByIdResult = await remindersModule.getRemindersFromListById(
 								listId!,
 								props,
 							);
+							if (!listByIdResult.success) {
+								return {
+									content: [{ type: "text", text: listByIdResult.message || "Error getting reminders from list" }],
+									isError: true,
+								};
+							}
+							const results = listByIdResult.data || [];
 							return {
 								content: [
 									{
@@ -912,12 +1071,19 @@ function initServer() {
 						switch (operation) {
 							case "search": {
 								const { searchText, limit, fromDate, toDate } = args;
-								const events = await calendarModule.searchEvents(
+								const searchResult = await calendarModule.searchEvents(
 									searchText!,
 									limit,
 									fromDate,
 									toDate,
 								);
+								if (!searchResult.success) {
+									return {
+										content: [{ type: "text", text: searchResult.message || "Error searching events" }],
+										isError: true,
+									};
+								}
+								const events = searchResult.data || [];
 
 								return {
 									content: [
@@ -951,7 +1117,7 @@ function initServer() {
 										{
 											type: "text",
 											text: result.success
-												? result.message
+												? result.message || "Event opened"
 												: `Error opening event: ${result.message}`,
 										},
 									],
@@ -961,11 +1127,18 @@ function initServer() {
 
 							case "list": {
 								const { limit, fromDate, toDate } = args;
-								const events = await calendarModule.getEvents(
+								const listResult = await calendarModule.getEvents(
 									limit,
 									fromDate,
 									toDate,
 								);
+								if (!listResult.success) {
+									return {
+										content: [{ type: "text", text: listResult.message || "Error listing events" }],
+										isError: true,
+									};
+								}
+								const events = listResult.data || [];
 
 								const startDateText = fromDate
 									? new Date(fromDate).toLocaleDateString()
@@ -1006,7 +1179,7 @@ function initServer() {
 									isAllDay,
 									calendarName,
 								} = args;
-								const result = await calendarModule.createEvent(
+								const createResult = await calendarModule.createEvent(
 									title!,
 									startDate!,
 									endDate!,
@@ -1015,16 +1188,17 @@ function initServer() {
 									isAllDay,
 									calendarName,
 								);
+								const eventId = createResult.success && createResult.data ? createResult.data.eventId : null;
 								return {
 									content: [
 										{
 											type: "text",
-											text: result.success
-												? `${result.message} Event scheduled from ${new Date(startDate!).toLocaleString()} to ${new Date(endDate!).toLocaleString()}${result.eventId ? `\nEvent ID: ${result.eventId}` : ""}`
-												: `Error creating event: ${result.message}`,
+											text: createResult.success
+												? `${createResult.message || "Event created"} Event scheduled from ${new Date(startDate!).toLocaleString()} to ${new Date(endDate!).toLocaleString()}${eventId ? `\nEvent ID: ${eventId}` : ""}`
+												: `Error creating event: ${createResult.message}`,
 										},
 									],
-									isError: !result.success,
+									isError: !createResult.success,
 								};
 							}
 
@@ -1275,12 +1449,45 @@ function initServer() {
 }
 
 // Helper functions for argument type checking
-function isContactsArgs(args: unknown): args is { name?: string } {
-	return (
-		typeof args === "object" &&
-		args !== null &&
-		(!("name" in args) || typeof (args as { name: string }).name === "string")
-	);
+function isContactsArgs(args: unknown): args is {
+	operation: "search" | "list" | "get";
+	name?: string;
+	contactId?: string;
+	limit?: number;
+} {
+	if (typeof args !== "object" || args === null) {
+		return false;
+	}
+
+	const { operation } = args as { operation?: unknown };
+	if (typeof operation !== "string") {
+		return false;
+	}
+
+	if (!["search", "list", "get"].includes(operation)) {
+		return false;
+	}
+
+	if (operation === "search") {
+		const { name } = args as { name?: unknown };
+		if (typeof name !== "string" || name === "") {
+			return false;
+		}
+	}
+
+	if (operation === "get") {
+		const { contactId } = args as { contactId?: unknown };
+		if (typeof contactId !== "string" || contactId === "") {
+			return false;
+		}
+	}
+
+	const { limit } = args as { limit?: unknown };
+	if (limit !== undefined && typeof limit !== "number") {
+		return false;
+	}
+
+	return true;
 }
 
 function isNotesArgs(args: unknown): args is {
