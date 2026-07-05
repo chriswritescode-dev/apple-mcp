@@ -43,11 +43,43 @@ interface EmailMessage {
 	accountName: string;
 }
 
+const SEARCHABLE_FIELDS = ["subject", "sender", "content"] as const;
+type SearchField = (typeof SEARCHABLE_FIELDS)[number];
+
 interface MailSearchOptions {
 	account?: string;
 	mailbox?: string;
 	limit?: number;
-	searchIn?: ("subject" | "sender" | "content")[];
+	searchIn?: SearchField[];
+}
+
+function buildSearchPredicate(
+	searchTerm: string,
+	searchIn?: SearchField[],
+): string {
+	// Default to subject + sender only. Content search is expensive
+	// because Mail.app's whose-clause loads every message body linearly.
+	const fields =
+		searchIn && searchIn.length > 0 ? searchIn : ["subject", "sender"] as SearchField[];
+	const escaped = escapeAppleScriptString(searchTerm);
+	return fields
+		.map((field) => `${field} contains "${escaped}"`)
+		.join(" or ");
+}
+
+function sortAndLimitEmails(
+	emails: EmailMessage[],
+	limit?: number,
+): EmailMessage[] {
+	const toTime = (e: EmailMessage): number => {
+		const raw = e.dateReceived || e.dateSent || "";
+		const t = Date.parse(raw);
+		return Number.isNaN(t) ? -Infinity : t;
+	};
+	const sorted = [...emails].sort((a, b) => toTime(b) - toTime(a));
+	if (limit === undefined) return sorted;
+	if (limit <= 0) return [];
+	return sorted.slice(0, limit);
 }
 
 interface SendMailOptions {
@@ -427,9 +459,19 @@ async function searchMails(
 		return [];
 	}
 
-	const { account, mailbox, limit = 20 } = options;
+	const { account, mailbox, limit = 20, searchIn } = options;
 	const maxEmails = Math.min(limit, CONFIG.MAX_EMAILS);
-	const cleanSearchTerm = escapeAppleScriptString(searchTerm.toLowerCase());
+	const escaped = escapeAppleScriptString(searchTerm);
+
+	const fields =
+		searchIn && searchIn.length > 0 ? searchIn : ["subject", "sender"] as SearchField[];
+
+	// whose-clause runs the filter inside Mail.app (fast, no per-message
+	// round-trips for the scan). Subject/sender only — content search forces
+	// every body to load and is intentionally excluded. Per-message property
+	// access is done only on the capped matches we actually keep; bulk-fetch
+	// (subject of matchedMsgs) is unreliable on IMAP/Gmail accounts (-1728).
+	const predicate = fields.map((f) => `${f} contains "${escaped}"`).join(" or ");
 
 	const accountFilter = account
 		? `set targetAccounts to {first account whose name is "${escapeAppleScriptString(account)}"}`
@@ -441,8 +483,6 @@ async function searchMails(
                 end if`
 		: ``;
 
-
-
 	const script = `
 ${APPLESCRIPT_JSON_HELPERS}
 
@@ -450,93 +490,63 @@ tell application "Mail"
     set jsonResult to "["
     set isFirst to true
     set emailCount to 0
-    set searchTerm to "${cleanSearchTerm}"
-    
+
     ${accountFilter}
-    
+
     repeat with acct in targetAccounts
         if emailCount >= ${maxEmails} then exit repeat
-        
+
         set acctName to name of acct
-        
+
         repeat with mb in mailboxes of acct
             if emailCount >= ${maxEmails} then exit repeat
-            
+
             set skipMailbox to false
             ${mailboxFilter}
-            
+
             if not skipMailbox then
                 try
                     set mbName to name of mb
-                    set allMsgs to messages of mb
-                    
-                    repeat with msg in allMsgs
-                        if emailCount >= ${maxEmails} then exit repeat
-                        
+                    set matchedMsgs to (messages of mb whose (${predicate}))
+                    set matchCount to count of matchedMsgs
+
+                    -- Only touch as many matches as we still need
+                    set needed to ${maxEmails} - emailCount
+                    if matchCount > needed then set matchCount to needed
+
+                    repeat with i from 1 to matchCount
                         try
-                            set msgSubjectLower to ""
+                            set msg to item i of matchedMsgs
+                            set msgId to id of msg as text
+                            set msgSubject to my escapeJSON(subject of msg)
+                            set msgSender to my escapeJSON(sender of msg)
+                            set msgDate to (date sent of msg) as text
+                            set msgRead to read status of msg
+                            set msgDateReceived to ""
                             try
-                                set msgSubjectLower to subject of msg as text
+                                set msgDateReceived to (date received of msg) as text
+                            on error
+                                set msgDateReceived to msgDate
                             end try
-                            
-                            set msgSenderLower to ""
-                            try
-                                set msgSenderLower to sender of msg as text
-                            end try
-                            
-                            set matchFound to false
-                            if msgSubjectLower contains searchTerm then
-                                set matchFound to true
-                            else if msgSenderLower contains searchTerm then
-                                set matchFound to true
-                            end if
-                            
-                            if matchFound then
-                                set msgId to id of msg as text
-                                set msgSubject to my escapeJSON(subject of msg)
-                                set msgSender to my escapeJSON(sender of msg)
-                                set msgDate to (date sent of msg) as text
-                                set msgRead to read status of msg
-                                set msgDateReceived to ""
-                                try
-                                    set msgDateReceived to (date received of msg) as text
-                                on error
-                                    set msgDateReceived to msgDate
-                                end try
-                                
-                                set msgContent to ""
-                                try
-                                    set fullContent to content of msg
-                                    if fullContent is not missing value then
-                                        if length of fullContent > ${CONFIG.MAX_CONTENT_PREVIEW} then
-                                            set msgContent to my escapeJSON(text 1 thru ${CONFIG.MAX_CONTENT_PREVIEW} of fullContent)
-                                        else
-                                            set msgContent to my escapeJSON(fullContent)
-                                        end if
-                                    end if
-                                on error
-                                    set msgContent to "[Content not available]"
-                                end try
-                                
-                                set emailJson to "{"
-                                set emailJson to emailJson & "\\"id\\":\\"" & msgId & "\\","
-                                set emailJson to emailJson & "\\"subject\\":\\"" & msgSubject & "\\","
-                                set emailJson to emailJson & "\\"sender\\":\\"" & msgSender & "\\","
-                                set emailJson to emailJson & "\\"senderAddress\\":\\"" & msgSender & "\\","
-                                set emailJson to emailJson & "\\"recipients\\":[],"
-                                set emailJson to emailJson & "\\"dateSent\\":\\"" & msgDate & "\\","
-                                set emailJson to emailJson & "\\"dateReceived\\":\\"" & msgDateReceived & "\\","
-                                set emailJson to emailJson & "\\"content\\":\\"" & msgContent & "\\","
-                                set emailJson to emailJson & "\\"isRead\\":" & msgRead & ","
-                                set emailJson to emailJson & "\\"mailbox\\":\\"" & my escapeJSON(mbName) & "\\","
-                                set emailJson to emailJson & "\\"accountName\\":\\"" & my escapeJSON(acctName) & "\\""
-                                set emailJson to emailJson & "}"
-                                
-                                if not isFirst then set jsonResult to jsonResult & ","
-                                set jsonResult to jsonResult & emailJson
-                                set isFirst to false
-                                set emailCount to emailCount + 1
-                            end if
+
+                            set emailJson to "{"
+                            set emailJson to emailJson & "\\"id\\":\\"" & msgId & "\\","
+                            set emailJson to emailJson & "\\"subject\\":\\"" & msgSubject & "\\","
+                            set emailJson to emailJson & "\\"sender\\":\\"" & msgSender & "\\","
+                            set emailJson to emailJson & "\\"senderAddress\\":\\"" & msgSender & "\\","
+                            set emailJson to emailJson & "\\"recipients\\":[],"
+                            set emailJson to emailJson & "\\"dateSent\\":\\"" & msgDate & "\\","
+                            set emailJson to emailJson & "\\"dateReceived\\":\\"" & msgDateReceived & "\\","
+                            set emailJson to emailJson & "\\"content\\":\\"\\","
+                            set emailJson to emailJson & "\\"isRead\\":" & msgRead & ","
+                            set emailJson to emailJson & "\\"mailbox\\":\\"" & my escapeJSON(mbName) & "\\","
+                            set emailJson to emailJson & "\\"accountName\\":\\"" & my escapeJSON(acctName) & "\\""
+                            set emailJson to emailJson & "}"
+
+                            if not isFirst then set jsonResult to jsonResult & ","
+                            set jsonResult to jsonResult & emailJson
+                            set isFirst to false
+                            set emailCount to emailCount + 1
                         on error errMsg
                             log "Error processing message: " & errMsg
                         end try
@@ -547,13 +557,14 @@ tell application "Mail"
             end if
         end repeat
     end repeat
-    
+
     set jsonResult to jsonResult & "]"
     return jsonResult
 end tell`;
 
 	const result = await runAppleScript(script);
-	return safeParseJSON<EmailMessage[]>(result, []);
+	const parsed = safeParseJSON<EmailMessage[]>(result, []);
+	return sortAndLimitEmails(parsed, limit);
 }
 
 async function getLatestMails(options: MailSearchOptions = {}): Promise<EmailMessage[]> {
@@ -948,6 +959,8 @@ export default {
 	getMessage,
 	searchMessageContent,
 	requestMailAccess,
+	buildSearchPredicate,
+	sortAndLimitEmails,
 };
 
-export type { MailAccount, Mailbox, EmailMessage, MailSearchOptions, SendMailOptions, GetMessageOptions, MessageContent, SearchContentOptions };
+export type { MailAccount, Mailbox, EmailMessage, MailSearchOptions, SendMailOptions, GetMessageOptions, MessageContent, SearchContentOptions, SearchField };

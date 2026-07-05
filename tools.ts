@@ -94,7 +94,7 @@ const CONTACTS_TOOL: Tool = {
   
   const MAIL_TOOL: Tool = {
     name: "mail",
-    description: "Interact with Apple Mail - read emails, search across accounts/mailboxes, read full message content, and send emails",
+    description: "Interact with Apple Mail - read emails, search across accounts/mailboxes (subject, sender, and/or content), read full message content, and send emails",
     inputSchema: {
       type: "object",
       properties: {
@@ -121,7 +121,12 @@ const CONTACTS_TOOL: Tool = {
         },
         searchTerm: {
           type: "string",
-          description: "Text to search for in email subjects (required for search operation)"
+          description: "Text to search for in email subject, sender, and/or content (see searchIn) (required for search operation)"
+        },
+        searchIn: {
+          type: "array",
+          items: { type: "string", enum: ["subject", "sender", "content"] },
+          description: "Fields to search for 'search' operation. Defaults to subject and sender (content search is slow). Include 'content' only when needed."
         },
         messageId: {
           type: "string",
